@@ -81,6 +81,18 @@ static FAutoConsoleVariableRef CVarVulkanBindlessBlockSize(
 	ECVF_RenderThreadSafe
 );
 
+int32 GVulkanBindlessSingleUseUBRingBlocks = -1;
+static FAutoConsoleVariableRef CVarVulkanBindlessSingleUseUBRingBlocks(
+	TEXT("r.Vulkan.Bindless.SingleUseUBRingBlocks"),
+	GVulkanBindlessSingleUseUBRingBlocks,
+	TEXT("Keep the single use ub descriptor blocks in one persistent descriptor buffer (N blocks of r.Vulkan.Bindless.BlockSize) so its device address never changes.\n")
+	TEXT("Kirin/Maleoon drivers page fault once the single use ub descriptor set is rebound to a new buffer address.\n")
+	TEXT(" -1: auto (4 blocks on Kirin GPUs, legacy behavior elsewhere) (default)\n")
+	TEXT("  0: legacy, allocate a new buffer per block\n")
+	TEXT(" >0: number of blocks in the ring"),
+	ECVF_ReadOnly
+);
+
 
 DECLARE_STATS_GROUP(TEXT("Vulkan Bindless"), STATGROUP_VulkanBindless, STATCAT_Advanced);
 
@@ -359,7 +371,16 @@ void FVulkanBindlessDescriptorManager::Init()
 	const VkPhysicalDeviceDescriptorBufferPropertiesEXT& DescriptorBufferProperties = Device->GetOptionalExtensionProperties().DescriptorBufferProps;
 
 	const VkBufferUsageFlags BufferUsageFlags = VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_RESOURCE_DESCRIPTOR_BUFFER_BIT_EXT;
-	SingleUseUBAllocator = new VulkanRHI::FTempBlockAllocator(Device, GVulkanBindlessBlockSize, DescriptorBufferProperties.descriptorBufferOffsetAlignment, BufferUsageFlags);
+	uint32 RingBlockCount = 0;
+	if (GVulkanBindlessSingleUseUBRingBlocks > 0)
+	{
+		RingBlockCount = (uint32)GVulkanBindlessSingleUseUBRingBlocks;
+	}
+	else if (GVulkanBindlessSingleUseUBRingBlocks < 0 && Device->GetVendorId() == EGpuVendorId::Kirin)
+	{
+		RingBlockCount = 4;
+	}
+	SingleUseUBAllocator = new VulkanRHI::FTempBlockAllocator(Device, GVulkanBindlessBlockSize, DescriptorBufferProperties.descriptorBufferOffsetAlignment, BufferUsageFlags, RingBlockCount, TEXT("BindlessSingleUseUBAllocator"));
 
 	// Create the dummy layout for unsupported descriptor types
 	{

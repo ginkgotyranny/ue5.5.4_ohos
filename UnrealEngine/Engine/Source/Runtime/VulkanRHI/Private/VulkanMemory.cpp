@@ -4905,21 +4905,34 @@ namespace VulkanRHI
 
 
 
-	FTempBlockAllocator::FTempBlockAllocator(FVulkanDevice* InDevice, uint32 InBlockSize, uint32 InBlockAlignment, VkBufferUsageFlags InBufferUsage)
+	FTempBlockAllocator::FTempBlockAllocator(FVulkanDevice* InDevice, uint32 InBlockSize, uint32 InBlockAlignment, VkBufferUsageFlags InBufferUsage, uint32 InRingBlockCount, const TCHAR* InDebugName)
 		: FDeviceChild(InDevice)
 		, BlockSize(InBlockSize)
 		, BlockAlignment(InBlockAlignment)
 		, BufferUsage(InBufferUsage)
+		, RingBlockCount(InRingBlockCount)
+		, DebugName(InDebugName ? InDebugName : TEXT("FTempBlockAllocator"))
 	{
-		CurrentBlock = AllocBlock();
+		if (RingBlockCount > 0)
+		{
+			AllocRingBlocks();
+			CurrentBlock = AvailableBlocks.Pop(EAllowShrinking::No);
+		}
+		else
+		{
+			CurrentBlock = AllocBlock();
+		}
 	}
 
 	FTempBlockAllocator::~FTempBlockAllocator()
 	{
 		auto FreeBlock = [](FVulkanDevice* InDevice, FTempMemoryBlock* Block)
 		{
-			VulkanRHI::vkDestroyBuffer(InDevice->GetInstanceHandle(), Block->Buffer, VULKAN_CPU_ALLOCATOR);
-			InDevice->GetMemoryManager().FreeVulkanAllocation(Block->Allocation, VulkanRHI::EVulkanFreeFlag_DontDefer);
+			if (Block->bOwnsBuffer)
+			{
+				VulkanRHI::vkDestroyBuffer(InDevice->GetInstanceHandle(), Block->Buffer, VULKAN_CPU_ALLOCATOR);
+				InDevice->GetMemoryManager().FreeVulkanAllocation(Block->Allocation, VulkanRHI::EVulkanFreeFlag_DontDefer);
+			}
 			delete Block;
 		};
 
@@ -4941,13 +4954,49 @@ namespace VulkanRHI
 
 	FTempBlockAllocator::FTempMemoryBlock* FTempBlockAllocator::AllocBlock()
 	{
+		if (RingBlockCount > 0 && !bRingExhaustedWarned)
+		{
+			// Should not happen in practice: the ring is sized so blocks get recycled long before it wraps.
+			// Fall back to a standalone block (which changes the buffer address) and warn once.
+			bRingExhaustedWarned = true;
+			UE_LOG(LogVulkanRHI, Warning, TEXT("%s: ring of %u x %u bytes exhausted (%d busy), falling back to standalone blocks."), DebugName, RingBlockCount, BlockSize, BusyBlocks.Num());
+		}
+		return AllocStandaloneBlock(BlockSize);
+	}
+
+	void FTempBlockAllocator::AllocRingBlocks()
+	{
+		check(RingBlockCount > 0);
+		FTempMemoryBlock* Owner = AllocStandaloneBlock(BlockSize * RingBlockCount);
+		UE_LOG(LogVulkanRHI, Display, TEXT("%s: ring mode, %u x %u bytes in one buffer at 0x%016llx."), DebugName, RingBlockCount, BlockSize, (uint64)Owner->BufferAddress);
+
+		// Sub-blocks reference the owner's buffer and only differ by BaseOffset. Push in reverse so sub-block 0 is popped first.
+		for (int32 Index = (int32)RingBlockCount - 1; Index >= 0; --Index)
+		{
+			FTempMemoryBlock* Block = Owner;
+			if (Index != 0)
+			{
+				Block = new FTempMemoryBlock;
+				Block->Allocation.Reference(Owner->Allocation);
+				Block->Buffer = Owner->Buffer;
+				Block->MappedPointer = Owner->MappedPointer;
+				Block->BufferAddress = Owner->BufferAddress;
+				Block->BaseOffset = Index * BlockSize;
+				Block->bOwnsBuffer = false;
+			}
+			AvailableBlocks.Add(Block);
+		}
+	}
+
+	FTempBlockAllocator::FTempMemoryBlock* FTempBlockAllocator::AllocStandaloneBlock(uint32 InSize)
+	{
 		FTempMemoryBlock* NewBlock = new FTempMemoryBlock;
 
 		// Create buffer
 		{
 			VkBufferCreateInfo BufferCreateInfo;
 			ZeroVulkanStruct(BufferCreateInfo, VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO);
-			BufferCreateInfo.size = BlockSize;
+			BufferCreateInfo.size = InSize;
 			BufferCreateInfo.usage = BufferUsage;
 			VERIFYVULKANRESULT(VulkanRHI::vkCreateBuffer(Device->GetInstanceHandle(), &BufferCreateInfo, VULKAN_CPU_ALLOCATOR, &NewBlock->Buffer));
 		}
@@ -5040,8 +5089,8 @@ namespace VulkanRHI
 		ZeroVulkanStruct(OutBindingInfo, VK_STRUCTURE_TYPE_DESCRIPTOR_BUFFER_BINDING_INFO_EXT);
 		OutBindingInfo.address = Alloc.Block->BufferAddress;
 		OutBindingInfo.usage = BufferUsage;
-		OutOffset = Alloc.Offset;
-		return Alloc.Block->MappedPointer + Alloc.Offset;
+		OutOffset = Alloc.Block->BaseOffset + Alloc.Offset;
+		return Alloc.Block->MappedPointer + Alloc.Block->BaseOffset + Alloc.Offset;
 	}
 
 	uint8* FTempBlockAllocator::Alloc(uint32 InSize, uint32 InAlignment, FVulkanCmdBuffer* CmdBuffer, FVulkanAllocation& OutAllocation, VkDescriptorAddressInfoEXT* OutDescriptorAddressInfo)
@@ -5054,16 +5103,16 @@ namespace VulkanRHI
 		OutAllocation.Reference(Alloc.Block->Allocation);
 		OutAllocation.VulkanHandle = (uint64)Alloc.Block->Buffer;
 		OutAllocation.Size = InSize;
-		OutAllocation.Offset += Alloc.Offset;
+		OutAllocation.Offset += Alloc.Block->BaseOffset + Alloc.Offset;
 
 		if (OutDescriptorAddressInfo)
 		{
 			ZeroVulkanStruct(*OutDescriptorAddressInfo, VK_STRUCTURE_TYPE_DESCRIPTOR_ADDRESS_INFO_EXT);
-			OutDescriptorAddressInfo->address = Alloc.Block->BufferAddress + Alloc.Offset;
+			OutDescriptorAddressInfo->address = Alloc.Block->BufferAddress + Alloc.Block->BaseOffset + Alloc.Offset;
 			OutDescriptorAddressInfo->range = InSize;
 		}
 
-		return Alloc.Block->MappedPointer + Alloc.Offset;
+		return Alloc.Block->MappedPointer + Alloc.Block->BaseOffset + Alloc.Offset;
 	}
 
 	void FTempBlockAllocator::UpdateBlocks()
