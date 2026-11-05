@@ -47,6 +47,18 @@ static FAutoConsoleVariableRef GCVarSubmitOnTraceRays(
 );
 
 static int32 GVulkanRayTracingMaxShaderGroupStride = 4096;
+
+static int32 GVulkanRayTracingDisableAnyHit = -1;
+static FAutoConsoleVariableRef CVarVulkanRayTracingDisableAnyHit(
+	TEXT("r.Vulkan.RayTracing.DisableAnyHit"),
+	GVulkanRayTracingDisableAnyHit,
+	TEXT("Build ray tracing pipelines without any-hit stages, so masked/translucent hit groups behave as opaque.\n")
+	TEXT("Kirin/Maleoon drivers fault (EXECUTE_INVALID page fault) as soon as a material pipeline containing any-hit stages is dispatched.\n")
+	TEXT(" -1: auto (disabled on Kirin GPUs, any-hit kept elsewhere) (default)\n")
+	TEXT("  0: keep any-hit stages\n")
+	TEXT("  1: drop any-hit stages"),
+	ECVF_RenderThreadSafe
+);
 static FAutoConsoleVariableRef GCVarVulkanRayTracingMaxShaderGroupStride(
 	TEXT("r.Vulkan.RayTracing.MaxShaderGroupStride"),
 	GVulkanRayTracingMaxShaderGroupStride,
@@ -1509,6 +1521,8 @@ FVulkanRayTracingPipelineState::FVulkanRayTracingPipelineState(FVulkanDevice* co
 		Miss.Shaders.Add(MissShader);
 	}
 
+	const bool bDisableAnyHit = (GVulkanRayTracingDisableAnyHit > 0) || (GVulkanRayTracingDisableAnyHit < 0 && InDevice->GetVendorId() == EGpuVendorId::Kirin);
+
 	HitGroup.Shaders.Reserve(InitializerHitGroupShaders.Num());
 	for (FRHIRayTracingShader* const HitGroupShaderRHI : InitializerHitGroupShaders)
 	{
@@ -1535,7 +1549,7 @@ FVulkanRayTracingPipelineState::FVulkanRayTracingPipelineState(FVulkanDevice* co
 		}
 
 		// Any Hit, optional
-		if (HitGroupShader->GetCodeHeader().RayGroupAnyHit != FVulkanShaderHeader::ERayHitGroupEntrypoint::NotPresent)
+		if (HitGroupShader->GetCodeHeader().RayGroupAnyHit != FVulkanShaderHeader::ERayHitGroupEntrypoint::NotPresent && !bDisableAnyHit)
 		{
 			VkPipelineShaderStageCreateInfo ShaderStage;
 			ZeroVulkanStruct(ShaderStage, VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO);
@@ -1599,6 +1613,18 @@ FVulkanRayTracingPipelineState::FVulkanRayTracingPipelineState(FVulkanDevice* co
 		ShaderGroups.Add(ShaderGroup);
 
 		Callable.Shaders.Add(CallableShader);
+	}
+
+	{
+		int32 NumAnyHit = 0, NumIntersection = 0;
+		for (const VkRayTracingShaderGroupCreateInfoKHR& Group : ShaderGroups)
+		{
+			NumAnyHit += (Group.anyHitShader != VK_SHADER_UNUSED_KHR) ? 1 : 0;
+			NumIntersection += (Group.intersectionShader != VK_SHADER_UNUSED_KHR) ? 1 : 0;
+		}
+		UE_LOG(LogVulkanRHI, Display, TEXT("Creating ray tracing pipeline: %d stages, %d groups (raygen=%d miss=%d hitgroup=%d callable=%d, anyhit=%d intersection=%d), max payload %u bytes"),
+			ShaderStages.Num(), ShaderGroups.Num(), InitializerRayGenShaders.Num(), InitializerMissShaders.Num(), InitializerHitGroupShaders.Num(), InitializerCallableShaders.Num(),
+			NumAnyHit, NumIntersection, Initializer.MaxPayloadSizeInBytes);
 	}
 
 	VkRayTracingPipelineCreateInfoKHR RayTracingPipelineCreateInfo;

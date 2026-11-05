@@ -1085,6 +1085,9 @@ private:
 
 	void RenderRayTracingTranslucency(FRDGBuilder& GraphBuilder, FRDGTextureMSAA SceneColorTexture);
 
+	/** Standalone ray traced reflections (independent of Lumen). Returns the reflection texture in the SSR convention (rgb = pre-exposed radiance, a = coverage). */
+	FRDGTextureRef RenderRayTracingReflectionsView(FRDGBuilder& GraphBuilder, FViewInfo& View, const FSceneTextures& SceneTextures);
+
 	void RenderRayTracingTranslucencyView(
 		FRDGBuilder& GraphBuilder,
 		const FViewInfo& View,
@@ -1141,6 +1144,7 @@ private:
 	static void PrepareRayTracingSkyLight(const FViewInfo& View, const FScene& Scene, TArray<FRHIRayTracingShader*>& OutRayGenShaders);
 	static void PrepareRayTracingGlobalIlluminationPlugin(const FViewInfo& View, TArray<FRHIRayTracingShader*>& OutRayGenShaders);
 	static void PrepareRayTracingTranslucency(const FViewInfo& View, TArray<FRHIRayTracingShader*>& OutRayGenShaders);
+	static void PrepareRayTracingReflections(const FViewInfo& View, TArray<FRHIRayTracingShader*>& OutRayGenShaders);
 	static void PrepareRayTracingVolumetricFogShadows(const FViewInfo& View, const FScene& Scene, TArray<FRHIRayTracingShader*>& OutRayGenShaders);
 	static void PrepareRayTracingDebug(const FSceneViewFamily& ViewFamily, TArray<FRHIRayTracingShader*>& OutRayGenShaders);
 	static void PreparePathTracing(const FSceneViewFamily& ViewFamily, const FScene& Scene, TArray<FRHIRayTracingShader*>& OutRayGenShaders);

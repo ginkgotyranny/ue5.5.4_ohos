@@ -651,6 +651,7 @@ bool FDeferredShadingSceneRenderer::SetupRayTracingPipelineStatesAndSBT(FRDGBuil
 					PrepareRayTracingSkyLight(View, *Scene, RayGenShaders);
 					PrepareRayTracingGlobalIlluminationPlugin(View, RayGenShaders);
 					PrepareRayTracingTranslucency(View, RayGenShaders);
+					PrepareRayTracingReflections(View, RayGenShaders);
 					PrepareRayTracingVolumetricFogShadows(View, *Scene, RayGenShaders);
 
 					if (DoesPlatformSupportLumenGI(ShaderPlatform) && Lumen::UseHardwareRayTracing(ViewFamily))
@@ -3566,17 +3567,18 @@ bool AnyRayTracingPassEnabled(const FScene* Scene, const FViewInfo& View)
 
 	const bool bAO = ShouldRenderRayTracingAmbientOcclusion(View);
 	const bool bTranslucency = ShouldRenderRayTracingTranslucency(View);
+	const bool bRTReflections = ShouldRenderRayTracingReflections(View);
 	const bool bRTShadows = ShouldRenderRayTracingShadows(*View.Family);
 	const bool bLightsWithRTShadows = Scene->bHasLightsWithRayTracedShadows;
 	const bool bPluginGI = ShouldRenderPluginRayTracingGlobalIllumination(View);
 	const bool bLumenHWRT = Lumen::AnyLumenHardwareRayTracingPassEnabled(Scene, View);
 	const bool bMegaLights = MegaLights::UseHardwareRayTracing(*View.Family);
-	const bool bResult = bAO || bTranslucency || bRTShadows || bLightsWithRTShadows || bPluginGI || bLumenHWRT || bMegaLights;
+	const bool bResult = bAO || bTranslucency || bRTReflections || bRTShadows || bLightsWithRTShadows || bPluginGI || bLumenHWRT || bMegaLights;
 
 	if (bLogDiag)
 	{
-		UE_LOG(LogTemp, Display, TEXT("RTDIAG AnyRayTracingPassEnabled: AO=%d Translucency=%d RTShadows=%d LightsRTShadows=%d PluginGI=%d LumenHWRT=%d MegaLights=%d => %d"),
-			(int32)bAO, (int32)bTranslucency, (int32)bRTShadows, (int32)bLightsWithRTShadows, (int32)bPluginGI, (int32)bLumenHWRT, (int32)bMegaLights, (int32)bResult);
+		UE_LOG(LogTemp, Display, TEXT("RTDIAG AnyRayTracingPassEnabled: AO=%d Translucency=%d RTReflections=%d RTShadows=%d LightsRTShadows=%d PluginGI=%d LumenHWRT=%d MegaLights=%d => %d"),
+			(int32)bAO, (int32)bTranslucency, (int32)bRTReflections, (int32)bRTShadows, (int32)bLightsWithRTShadows, (int32)bPluginGI, (int32)bLumenHWRT, (int32)bMegaLights, (int32)bResult);
 	}
 
 	return bResult;
