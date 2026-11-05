@@ -70,10 +70,10 @@ public:
 			return FString();
 		}
 
-		/** Whether UAV parameters should be converted to bindless heap access. Platforms whose
-		 *  shader compiler rejects arrays of RW structured buffers (dxc -> SPIR-V) must keep UAVs
-		 *  as classic descriptor bindings. */
-		virtual bool AllowBindlessUAVConversion() const
+		/** Whether a loose UAV parameter of the given HLSL type should be converted to bindless heap
+		 *  access. Platforms whose shader compiler rejects unbounded arrays of some UAV types
+		 *  (e.g. RW structured buffers with dxc -> SPIR-V) can keep those as classic bindings. */
+		virtual bool AllowBindlessUAVConversion(FStringView TypeDecl) const
 		{
 			return true;
 		}

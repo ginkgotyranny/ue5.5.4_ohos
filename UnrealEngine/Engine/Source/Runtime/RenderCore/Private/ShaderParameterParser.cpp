@@ -399,7 +399,7 @@ bool FShaderParameterParser::ParseParameters(
 						BindlessConversionType = EBindlessConversionType::SRV;
 						ParsedConstantBufferType = EShaderParameterType::BindlessSRV;
 					}
-					else if (bBindlessResources && ParsedParameterType == EShaderParameterType::UAV && PlatformConfiguration.AllowBindlessUAVConversion())
+					else if (bBindlessResources && ParsedParameterType == EShaderParameterType::UAV && PlatformConfiguration.AllowBindlessUAVConversion(Type))
 					{
 						BindlessConversionType = EBindlessConversionType::UAV;
 						ParsedConstantBufferType = EShaderParameterType::BindlessUAV;

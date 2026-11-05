@@ -3951,9 +3951,9 @@ void GlobalBeginCompileShader(
 			SET_SHADER_DEFINE(Input.Environment, ENABLE_BINDLESS_SAMPLERS, true);
 		}
 
-		// Platforms that keep UAVs as classic descriptor bindings (dxc -> SPIR-V rejects arrays of
-		// RW structured buffers) must not generate bindless heap accessors for UAV members.
-		SET_SHADER_DEFINE(Input.Environment, PLATFORM_SUPPORTS_BINDLESS_UAVS, IsVulkanMobileSM5Platform(ShaderPlatform) ? 0 : 1);
+		// Mobile SM5 Vulkan keeps RW structured / byte-address buffer UAV members as classic descriptor
+		// bindings (dxc -> SPIR-V rejects unbounded arrays of them); every other UAV type is bindless.
+		SET_SHADER_DEFINE(Input.Environment, PLATFORM_SUPPORTS_BINDLESS_STRUCTURED_UAVS, IsVulkanMobileSM5Platform(ShaderPlatform) ? 0 : 1);
 
 	}
 

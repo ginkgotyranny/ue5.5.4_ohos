@@ -259,15 +259,26 @@ struct FVulkanShaderParameterParserPlatformConfiguration : public FShaderParamet
 			EnumAddFlags(Flags, EShaderParameterParserConfigurationFlags::ReplaceGlobals);
 		}
 
-		// The DXC version shipped with the engine rejects arrays of RW/append/consume structured
-		// buffers when targeting SPIR-V (all stages). Keep UAVs as classic descriptor bindings on
-		// Android/OpenHarmony so RT-pipeline shaders with UAV writes can compile; SRVs/samplers/UBs stay bindless.
+		// The DXC version shipped with the engine rejects unbounded arrays of RW/append/consume
+		// structured and byte-address buffers when targeting SPIR-V (all stages). On Android/OpenHarmony
+		// keep only those UAV types as classic descriptor bindings; RWTexture*/RWBuffer UAVs, SRVs,
+		// samplers and UBs stay bindless so RT-pipeline shaders get their outputs bound through the heap.
 		bAndroidFormat = IsAndroidShaderFormat(Input.ShaderFormat) || IsOpenHarmonyShaderFormat(Input.ShaderFormat);
 	}
 
-	virtual bool AllowBindlessUAVConversion() const final
+	static bool IsStructuredUAVType(FStringView TypeDecl)
 	{
-		return !bAndroidFormat;
+		return TypeDecl.StartsWith(TEXT("RWStructuredBuffer"))
+			|| TypeDecl.StartsWith(TEXT("RWByteAddressBuffer"))
+			|| TypeDecl.StartsWith(TEXT("AppendStructuredBuffer"))
+			|| TypeDecl.StartsWith(TEXT("ConsumeStructuredBuffer"))
+			|| TypeDecl.StartsWith(TEXT("RasterizerOrderedStructuredBuffer"))
+			|| TypeDecl.StartsWith(TEXT("RasterizerOrderedByteAddressBuffer"));
+	}
+
+	virtual bool AllowBindlessUAVConversion(FStringView TypeDecl) const final
+	{
+		return !bAndroidFormat || !IsStructuredUAVType(TypeDecl);
 	}
 	virtual FString GenerateBindlessAccess(EBindlessConversionType BindlessType, FStringView FullTypeString, FStringView ArrayNameOverride, FStringView IndexString) const final
 	{
