@@ -45,6 +45,7 @@ float RoughnessFade;
 float MinRayDistance;
 float MaxRayDistance;
 float MaxNormalBias;
+int DebugMode;
 
 RaytracingAccelerationStructure TLAS;
 
@@ -169,6 +170,17 @@ RAY_TRACING_ENTRY_RAYGEN(RayTracingReflectionsRGS)
 
 		OutColor = float4(ClampToHalfFloatRange(Radiance * View.PreExposure), Coverage * HitCoverage);
 		OutHitDistance = NumHits > 0 ? HitDistance / float(NumHits) : -1.0;
+	}
+
+	if (DebugMode == 1)
+	{
+		// coverage / roughness / traced flag, drawn as plain colors so the composite shows them directly
+		OutColor = float4(Coverage, GBuffer.Roughness, bTrace ? 1.0 : 0.0, 1.0);
+	}
+	else if (DebugMode == 2)
+	{
+		// hit distance in meters (red) and sky-miss (green)
+		OutColor = float4(saturate(OutHitDistance / 1000.0), OutHitDistance < 0.0 ? 1.0 : 0.0, 0.0, 1.0);
 	}
 
 	ColorOutput[DispatchThreadId] = OutColor;

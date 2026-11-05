@@ -113,6 +113,15 @@ static TAutoConsoleVariable<int32> CVarRayTracingReflectionsDenoiser(
 	TEXT(" 2: screen space denoiser"),
 	ECVF_RenderThreadSafe);
 
+static TAutoConsoleVariable<int32> CVarRayTracingReflectionsDebug(
+	TEXT("r.RayTracing.Reflections.Debug"),
+	0,
+	TEXT("Debug visualization written into the reflection texture\n")
+	TEXT(" 0: off (default)\n")
+	TEXT(" 1: r = coverage, g = roughness, b = traced\n")
+	TEXT(" 2: r = hit distance / 10 m, g = sky miss"),
+	ECVF_RenderThreadSafe);
+
 DECLARE_GPU_STAT_NAMED(StandaloneRayTracingReflections, TEXT("Standalone Ray Tracing Reflections"));
 
 bool ShouldRenderRayTracingReflections(const FViewInfo& View)
@@ -142,6 +151,7 @@ class FRayTracingReflectionsRGS : public FGlobalShader
 		SHADER_PARAMETER(float, MinRayDistance)
 		SHADER_PARAMETER(float, MaxRayDistance)
 		SHADER_PARAMETER(float, MaxNormalBias)
+		SHADER_PARAMETER(int32, DebugMode)
 
 		SHADER_PARAMETER_RDG_BUFFER_SRV(RaytracingAccelerationStructure, TLAS)
 
@@ -229,6 +239,16 @@ FRDGTextureRef FDeferredShadingSceneRenderer::RenderRayTracingReflectionsView(
 	PassParameters->MinRayDistance = FMath::Min(GRayTracingReflectionsMinRayDistance, GRayTracingReflectionsMaxRayDistance);
 	PassParameters->MaxRayDistance = GRayTracingReflectionsMaxRayDistance;
 	PassParameters->MaxNormalBias = GetRaytracingMaxNormalBias();
+	PassParameters->DebugMode = CVarRayTracingReflectionsDebug.GetValueOnRenderThread();
+
+	static bool bLoggedOnce = false;
+	if (!bLoggedOnce)
+	{
+		bLoggedOnce = true;
+		UE_LOG(LogRenderer, Display, TEXT("RayTracingReflections: %dx%d MaxRoughness=%.2f Fade=%.3f SPP=%d Shadows=%d MaxRayDistance=%.1f Denoiser=%d Debug=%d"),
+			RayTracingResolution.X, RayTracingResolution.Y, PassParameters->MaxRoughness, PassParameters->RoughnessFade, SamplesPerPixel,
+			PassParameters->ReflectedShadowsType, PassParameters->MaxRayDistance, CVarRayTracingReflectionsDenoiser.GetValueOnRenderThread(), PassParameters->DebugMode);
+	}
 	PassParameters->TLAS = View.GetRayTracingSceneLayerViewChecked(ERayTracingSceneLayer::Base);
 	PassParameters->ViewUniformBuffer = View.ViewUniformBuffer;
 	PassParameters->LightGridPacked = View.RayTracingLightGridUniformBuffer;

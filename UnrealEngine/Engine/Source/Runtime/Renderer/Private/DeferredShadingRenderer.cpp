@@ -772,6 +772,7 @@ void FDeferredShadingSceneRenderer::SetupRayTracingLightDataForViews(FRDGBuilder
 		{
 			if (Lumen::IsUsingRayTracingLightingGrid(ViewFamily, View, GetViewPipelineState(View).DiffuseIndirectMethod)
 				|| GetRayTracingTranslucencyOptions(View).bEnabled
+				|| ShouldRenderRayTracingReflections(View)
 				|| ViewFamily.EngineShowFlags.RayTracingDebug)
 			{
 				bBuildLightGrid = true;
