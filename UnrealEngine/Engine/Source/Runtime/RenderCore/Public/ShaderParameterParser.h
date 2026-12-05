@@ -70,15 +70,6 @@ public:
 			return FString();
 		}
 
-		/** Whether a loose UAV parameter of the given HLSL type should be converted to bindless heap
-		 *  access. Platforms whose shader compiler rejects unbounded arrays of some UAV types
-		 *  (e.g. RW structured buffers with dxc -> SPIR-V) can keep those as classic bindings. */
-		virtual bool AllowBindlessUAVConversion(FStringView TypeDecl) const
-		{
-			return true;
-		}
-
-
 		TConstArrayView<FStringView> ExtraSRVTypes;
 		TConstArrayView<FStringView> ExtraUAVTypes;
 		FStringView ConstantBufferType;

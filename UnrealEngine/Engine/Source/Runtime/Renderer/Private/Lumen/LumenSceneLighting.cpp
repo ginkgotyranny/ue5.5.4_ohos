@@ -252,10 +252,7 @@ void FDeferredShadingSceneRenderer::RenderLumenSceneLighting(
 		}
 
 		LumenRadiosity::FFrameTemporaries RadiosityFrameTemporaries;
-		if (!GLumenSkipDiffuseIndirectGather)
-		{
-			LumenRadiosity::InitFrameTemporaries(GraphBuilder, LumenSceneData, ViewFamily, Views, RadiosityFrameTemporaries);
-		}
+		LumenRadiosity::InitFrameTemporaries(GraphBuilder, LumenSceneData, ViewFamily, Views, RadiosityFrameTemporaries);
 
 		FLumenCardUpdateContext DirectLightingCardUpdateContext;
 		FLumenCardUpdateContext IndirectLightingCardUpdateContext;
@@ -283,15 +280,12 @@ void FDeferredShadingSceneRenderer::RenderLumenSceneLighting(
 			DirectLightingCardUpdateContext,
 			ComputePassFlags);
 
-			if (!GLumenSkipDiffuseIndirectGather)
-			{
-				RenderRadiosityForLumenScene(
-					GraphBuilder,
-					FrameTemporaries,
-					RadiosityFrameTemporaries,
-					IndirectLightingCardUpdateContext,
-					ComputePassFlags);
-			}
+		RenderRadiosityForLumenScene(
+			GraphBuilder,
+			FrameTemporaries,
+			RadiosityFrameTemporaries,
+			IndirectLightingCardUpdateContext,
+			ComputePassFlags);
 
 		LumenSceneData.bFinalLightingAtlasContentsValid = true;
 	}

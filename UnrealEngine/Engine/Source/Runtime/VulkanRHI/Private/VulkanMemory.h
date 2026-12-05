@@ -1129,10 +1129,6 @@ namespace VulkanRHI
 			uint8* MappedPointer = 0;
 			VkDeviceAddress BufferAddress = 0;
 
-			// Ring mode: sub-block of a shared buffer, BufferAddress/MappedPointer point at the shared buffer base
-			uint32 BaseOffset = 0;
-			bool bOwnsBuffer = true;
-
 			// Used by owners to suballocate
 			TMap<FVulkanCmdBuffer*, uint64> Fences;
 			std::atomic<uint32> CurrentOffset = 0;
@@ -1144,9 +1140,7 @@ namespace VulkanRHI
 			uint32 Offset = 0;
 		};
 
-		// InRingBlockCount > 0: carve InRingBlockCount blocks out of a single persistent buffer so the buffer address never changes
-		// (required for descriptor buffers on drivers that cannot rebind a descriptor set to a new buffer address mid-stream).
-		FTempBlockAllocator(FVulkanDevice* InDevice, uint32 InBlockSize, uint32 InBlockAlignment, VkBufferUsageFlags InBufferUsage, uint32 InRingBlockCount = 0, const TCHAR* InDebugName = nullptr);
+		FTempBlockAllocator(FVulkanDevice* InDevice, uint32 InBlockSize, uint32 InBlockAlignment, VkBufferUsageFlags InBufferUsage);
 		virtual ~FTempBlockAllocator();
 
 		uint8* Alloc(uint32 InSize, FVulkanCmdBuffer* CmdBuffer, VkDescriptorBufferBindingInfoEXT& OutBindingInfo, VkDeviceSize& OutOffset);
@@ -1156,16 +1150,11 @@ namespace VulkanRHI
 
 	protected:
 		FTempMemoryBlock* AllocBlock();
-		FTempMemoryBlock* AllocStandaloneBlock(uint32 InSize);
-		void AllocRingBlocks();
 		FInternalAlloc InternalAlloc(uint32 InSize, FVulkanCmdBuffer* CmdBuffer);
 
 		const uint32 BlockSize;
 		const uint32 BlockAlignment;
 		const VkBufferUsageFlags BufferUsage;
-		const uint32 RingBlockCount;
-		const TCHAR* DebugName;
-		bool bRingExhaustedWarned = false;
 
 		FTempMemoryBlock* CurrentBlock = nullptr;
 		TArray<FTempMemoryBlock*> BusyBlocks;

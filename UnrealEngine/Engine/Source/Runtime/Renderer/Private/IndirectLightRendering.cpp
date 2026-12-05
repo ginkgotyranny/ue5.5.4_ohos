@@ -2040,13 +2040,6 @@ void FDeferredShadingSceneRenderer::RenderDeferredReflectionsAndSkyLighting(
 				nullptr,
 				ERDGPassFlags::Compute);
 		}
-#if RHI_RAYTRACING
-		// Standalone ray traced reflections (independent of Lumen) replace SSR when enabled
-		else if (ShouldRenderRayTracingReflections(View))
-		{
-			ReflectionsColor = RenderRayTracingReflectionsView(GraphBuilder, View, SceneTextures);
-		}
-#endif
 		else if (ViewPipelineState.ReflectionsMethod == EReflectionsMethod::SSR)
 		{
 			int32 DenoiserMode = GetReflectionsDenoiserMode();

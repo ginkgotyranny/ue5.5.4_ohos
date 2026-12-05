@@ -143,17 +143,6 @@ struct FUniformBufferDecl
 };
 
 /** Generates a HLSL struct declaration for a uniform buffer struct. */
-/** True for UAV shader types that bindless-capable mobile SPIR-V compilers can't declare as unbounded arrays. */
-static bool IsStructuredUAVShaderType(const TCHAR* ShaderType)
-{
-	return FCString::Strncmp(ShaderType, TEXT("RWStructuredBuffer"), 18) == 0
-		|| FCString::Strncmp(ShaderType, TEXT("RWByteAddressBuffer"), 19) == 0
-		|| FCString::Strncmp(ShaderType, TEXT("AppendStructuredBuffer"), 22) == 0
-		|| FCString::Strncmp(ShaderType, TEXT("ConsumeStructuredBuffer"), 23) == 0
-		|| FCString::Strncmp(ShaderType, TEXT("RasterizerOrderedStructuredBuffer"), 33) == 0
-		|| FCString::Strncmp(ShaderType, TEXT("RasterizerOrderedByteAddressBuffer"), 34) == 0;
-}
-
 static void CreateHLSLUniformBufferStructMembersDeclaration(
 	const FShaderParametersMetadata& UniformBufferStruct,
 	const FString& UniformBufferName,
@@ -374,10 +363,7 @@ static void CreateHLSLUniformBufferStructMembersDeclaration(
 			}
 			else if (Member.GetBaseType() == UBMT_UAV || Member.GetBaseType() == UBMT_RDG_TEXTURE_UAV || Member.GetBaseType() == UBMT_RDG_BUFFER_UAV)
 			{
-				// RW/append/consume structured and byte-address buffers go through a dedicated macro so platforms
-				// whose compiler can't index unbounded arrays of them can keep just those as classic bindings.
-				const TCHAR* UAVMacro = IsStructuredUAVShaderType(Member.GetShaderType()) ? TEXT("UB_RESOURCE_MEMBER_UAV_STRUCTURED") : TEXT("UB_RESOURCE_MEMBER_UAV");
-				Decl.ResourceMembers.Appendf(TEXT("%s(%s, %s, %s);\n"), UAVMacro, Member.GetShaderType(), *UniformBufferName, *ParameterName);
+				Decl.ResourceMembers.Appendf(TEXT("UB_RESOURCE_MEMBER_UAV(%s, %s, %s);\n"), Member.GetShaderType(), *UniformBufferName, *ParameterName);
 				AddStructMember(Member, true);
 			}
 			else

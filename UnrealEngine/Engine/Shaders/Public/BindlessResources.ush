@@ -30,12 +30,6 @@
 	#define UB_RESOURCE_MEMBER_UAV(Type, UBName, Name) Type UBName##_##Name
 #endif
 
-// RW structured / byte-address buffer members are emitted through this macro so a platform can keep
-// them as classic bindings while other UAV types are bindless; by default it is the same as UB_RESOURCE_MEMBER_UAV.
-#ifndef UB_RESOURCE_MEMBER_UAV_STRUCTURED
-	#define UB_RESOURCE_MEMBER_UAV_STRUCTURED(Type, UBName, Name) UB_RESOURCE_MEMBER_UAV(Type, UBName, Name)
-#endif
-
 #if defined(UB_RESOURCE_MEMBER_SAMPLER)
 	// Using platform defined bindless macros
 

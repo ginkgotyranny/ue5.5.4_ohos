@@ -7,7 +7,7 @@
 #pragma once
 
 // Update this GUID to invalidate shader recompilation for only Vulkan shaders
-#pragma message("UESHADERMETADATA_VERSION 7C1E2B94-0D6A-4F31-9B52-A4E8C0D13F77")
+#pragma message("UESHADERMETADATA_VERSION 368AA5D0-57AB-4A02-BE50-0E3432A4820D")
 
 #define COMPILER_SUPPORTS_ULONG_TYPES 1
 #define COMPILER_SUPPORTS_UINT64_IMAGE_ATOMICS (1 && COMPILER_SUPPORTS_ULONG_TYPES)
@@ -69,19 +69,6 @@ void ImageInterlockedAddUInt64(RWTexture2D<UlongType> Dest, uint2 Coord, UlongTy
 			return VULKAN_UAV_HEAP(SafeType##UBName##_##Name)[VULKAN_HEAP_ACCESS(UB_CB_PREFIXED_MEMBER_ACCESS(UBName, BindlessUAV_, Name))]; \
 		} \
 		static const Type UBName##_##Name = GetBindlessResource##UBName##_##Name();
-
-	#ifndef PLATFORM_SUPPORTS_BINDLESS_STRUCTURED_UAVS
-		#define PLATFORM_SUPPORTS_BINDLESS_STRUCTURED_UAVS 1
-	#endif
-
-	// Platforms whose shader compiler rejects unbounded arrays of RW/append/consume structured and
-	// byte-address buffers (dxc -> SPIR-V on mobile SM5) keep only those UAV members as classic
-	// descriptor bindings; RWTexture*/RWBuffer members stay bindless like SRVs/samplers.
-	#if PLATFORM_SUPPORTS_BINDLESS_STRUCTURED_UAVS
-		#define UB_RESOURCE_MEMBER_UAV_STRUCTURED(Type, UBName, Name) UB_RESOURCE_MEMBER_UAV(Type, UBName, Name)
-	#else
-		#define UB_RESOURCE_MEMBER_UAV_STRUCTURED(Type, UBName, Name) Type UBName##_##Name
-	#endif
 
 	#define UB_RESOURCE_MEMBER_SAMPLER(Type, UBName, Name) \
 		typedef Type SafeType##UBName##_##Name; \

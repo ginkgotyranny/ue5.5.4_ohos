@@ -85,7 +85,6 @@ extern FRayTracingPrimaryRaysOptions GetRayTracingTranslucencyOptions(const FVie
 extern bool ShouldRenderRayTracingSkyLight(const FSkyLightSceneProxy* SkyLightSceneProxy, EShaderPlatform ShaderPlatform);
 extern bool ShouldRenderRayTracingAmbientOcclusion(const FViewInfo& View);
 extern bool ShouldRenderRayTracingTranslucency(const FViewInfo& View);
-extern bool ShouldRenderRayTracingReflections(const FViewInfo& View);
 extern bool ShouldRenderRayTracingShadows(const FSceneViewFamily& ViewFamily);
 extern bool ShouldRenderRayTracingShadowsForLight(const FSceneViewFamily& ViewFamily, const FLightSceneProxy& LightProxy);
 extern bool ShouldRenderRayTracingShadowsForLight(const FSceneViewFamily& ViewFamily, const FLightSceneInfoCompact& LightInfo);
@@ -138,11 +137,6 @@ FORCEINLINE bool ShouldRenderRayTracingAmbientOcclusion(const FViewInfo& View)
 }
 
 FORCEINLINE bool ShouldRenderRayTracingTranslucency(const FViewInfo& View)
-{
-	return false;
-}
-
-FORCEINLINE bool ShouldRenderRayTracingReflections(const FViewInfo& View)
 {
 	return false;
 }
