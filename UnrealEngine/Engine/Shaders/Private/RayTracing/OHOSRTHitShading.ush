@@ -1,0 +1,319 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+
+/*=============================================================================
+	OHOSRTHitShading.ush
+
+	[OHOS-RT PORT] Surface of a ray query hit rebuilt from mesh data, for platforms without hit shaders (OpenHarmony
+	Vulkan, inline ray tracing only). Port of the hit shading of the UE 5.7.2 fork's RayQueryReflections.usf.
+	Indices and positions come from the engine's inline SBT metadata (RayTracingSceneMetadata, emulated device
+	addresses); UV0 and TangentZ are read the same way from the vertex factory streams recorded per SBT segment
+	(OHOSRTSegments); the material (base colour, albedo / AO / emissive texture slots) from OHOSRTMaterials, its
+	textures through the set-1 bindless table (OHOSRTBindlessTextures). Layouts must match FOHOSRT*GPU in
+	OHOSRTHitShading.cpp, the parameters FOHOSRTHitShadingParameters (OHOSRTHitShading.h).
+
+	The including shader must be a compute shader with inline ray tracing, include TraceRayInline.ush before this
+	file and declare  StructuredBuffer<FRayTracingSceneMetadataRecord> RayTracingSceneMetadata.
+=============================================================================*/
+
+#pragma once
+
+#define OHOSRT_VTX_VALID        1u
+#define OHOSRT_VTX_UV_FLOAT32   2u
+#define OHOSRT_VTX_TANGENT_16   4u
+#define OHOSRT_VTX_HAS_TANGENT  8u
+#define OHOSRT_VTX_UV_STRIDE_SHIFT      8u
+#define OHOSRT_VTX_TANGENT_STRIDE_SHIFT 16u
+#define OHOSRT_MAT_UNLIT        1u
+#define OHOSRT_MAT_TRANSPARENT  2u   // [OHOS-RT PORT] see-through slot (Masked + DitherOpacity): BaseColor.a = opacity
+#define OHOSRT_MAT_MASKED       4u   // alpha tested (not in the 5.7.2 port): BaseColor.a = opacity mask clip value
+#define OHOSRT_INVALID_SLOT     0xFFFFFFFFu
+
+struct FOHOSRTSegment
+{
+	uint2 TexCoordAddress;
+	uint2 TangentAddress;
+	uint  VertexConfig;
+	uint  MaterialIndex;
+	uint  TexCoordVertexCount;
+	uint  TangentVertexCount;
+};
+struct FOHOSRTMaterial
+{
+	float4 BaseColor;       // rgb base colour; a = opacity of an OHOSRT_MAT_TRANSPARENT material (1 otherwise)
+	uint   AlbedoSlot;
+	uint   Flags;
+	uint   EmissiveSlot;
+	uint   AOSlot;          // [OHOS-RT PORT] material ambient occlusion texture (r.OHOSRT.HitShading.AO), red channel
+	float4 EmissiveColor;   // linear, intensity included; 0 = not emissive
+};
+// VkAccelerationStructureInstanceKHR: row-major 3x4 object -> translated world.
+struct FOHOSRTInstanceDesc
+{
+	float4 Row0;
+	float4 Row1;
+	float4 Row2;
+	uint4  Misc;
+};
+
+StructuredBuffer<FOHOSRTSegment> OHOSRTSegments;
+StructuredBuffer<FOHOSRTMaterial> OHOSRTMaterials;
+StructuredBuffer<FOHOSRTInstanceDesc> TLASInstances;
+uint OHOSRTNumSegments;
+uint OHOSRTNumMaterials;
+uint NumTLASInstances;
+float HitMipBias;
+uint bHitEmissive;
+float HitEmissiveScale;
+uint bHitAO;               // r.OHOSRT.HitShading.AO: material AO texture of mesh-shaded hits
+uint bHitSbtFromTLAS;      // r.OHOSRT.HitShading.SbtFromTLAS: Maleoon 955 workaround, see OHOSRTCommittedSbtOffset
+float FallbackAlbedo;
+SamplerState OHOSRTMaterialSampler; // anisotropic per r.OHOSRT.HitShading.Anisotropy (SampleGrad with the ray-cone footprint)
+[[vk::binding(1, 1)]] Texture2D OHOSRTBindlessTextures[];
+
+struct FOHOSRTHitSurface
+{
+	uint   State;      // 0 no data, 1 geometry only, 2 geometry + material
+	float3 Normal;     // shading normal, translated world, facing the ray
+	float3 GeoNormal;  // [OHOS-RT PORT] triangle (face) normal, translated world, facing the ray
+	float2 UV;
+	float3 Albedo;
+	float3 Emissive;
+	float3 TranslatedWorldPosition;
+	uint   MaterialFlags;
+	bool   bHasTexture;
+	float  AO;         // [OHOS-RT PORT] material ambient occlusion (1 without an AO texture), applied to the sky light
+	bool   bHasAO;
+	float  Opacity;    // alpha of the albedo texture (1 without one); the opacity mask of an OHOSRT_MAT_MASKED material
+	float  OpacityMaskClipValue; // of an OHOSRT_MAT_MASKED material, else 0: the hit is a hole when Opacity is below it
+};
+
+uint3 OHOSRTLoadIndices(FRayTracingSceneMetadataRecord Params, uint PrimitiveIndex)
+{
+	const uint IndexStride = Params.Config & 0xFFu;
+	if (IndexStride == 2)
+	{
+		return VulkanLoadIndices16Bit(Params.IndexBuffer, Params.IndexBufferOffsetInBytes + PrimitiveIndex * 6u);
+	}
+	if (IndexStride == 4)
+	{
+		return VulkanLoadIndices32Bit(Params.IndexBuffer, Params.IndexBufferOffsetInBytes + PrimitiveIndex * 12u);
+	}
+	return PrimitiveIndex * 3u + uint3(0, 1, 2);
+}
+
+// The segment addresses point at UV0 / TangentZ of vertex 0; strides come from the vertex stream components.
+float2 OHOSRTLoadUV0(FOHOSRTSegment Segment, uint VertexIndex)
+{
+	const uint Stride = (Segment.VertexConfig >> OHOSRT_VTX_UV_STRIDE_SHIFT) & 0xFFu;
+	if ((Segment.VertexConfig & OHOSRT_VTX_UV_FLOAT32) != 0)
+	{
+		return asfloat(VK_RAW_BUFFER_LOAD(uint2, Segment.TexCoordAddress, VertexIndex * Stride));
+	}
+	const uint Packed = VK_RAW_BUFFER_LOAD(uint, Segment.TexCoordAddress, VertexIndex * Stride);
+	return float2(f16tof32(Packed & 0xFFFFu), f16tof32(Packed >> 16));
+}
+
+float3 OHOSRTLoadTangentZ(FOHOSRTSegment Segment, uint VertexIndex)
+{
+	const uint Stride = (Segment.VertexConfig >> OHOSRT_VTX_TANGENT_STRIDE_SHIFT) & 0xFFu;
+	if ((Segment.VertexConfig & OHOSRT_VTX_TANGENT_16) != 0)
+	{
+		const uint2 P = VK_RAW_BUFFER_LOAD(uint2, Segment.TangentAddress, VertexIndex * Stride);
+		const int3 V = int3(int(P.x << 16) >> 16, int(P.x) >> 16, int(P.y << 16) >> 16);
+		return float3(V) / 32767.0f;
+	}
+	const uint P = VK_RAW_BUFFER_LOAD(uint, Segment.TangentAddress, VertexIndex * Stride);
+	const int3 V = int3(int(P << 24) >> 24, int(P << 16) >> 24, int(P << 8) >> 24);
+	return float3(V) / 127.0f;
+}
+
+float3 OHOSRTTransformPoint(FOHOSRTInstanceDesc Inst, float3 P)
+{
+	return float3(dot(Inst.Row0.xyz, P) + Inst.Row0.w, dot(Inst.Row1.xyz, P) + Inst.Row1.w, dot(Inst.Row2.xyz, P) + Inst.Row2.w);
+}
+
+// Inverse-transpose of the 3x3 part via cofactors (handles non-uniform scale and mirroring).
+float3 OHOSRTTransformNormal(FOHOSRTInstanceDesc Inst, float3 N)
+{
+	const float3 A0 = Inst.Row0.xyz;
+	const float3 A1 = Inst.Row1.xyz;
+	const float3 A2 = Inst.Row2.xyz;
+	const float3 C0 = cross(A1, A2);
+	const float3 C1 = cross(A2, A0);
+	const float3 C2 = cross(A0, A1);
+	const float Det = dot(A0, C0);
+	return float3(dot(C0, N), dot(C1, N), dot(C2, N)) * (Det < 0 ? -1.0f : 1.0f);
+}
+
+// [OHOS-RT PORT] 2026-11-17: UV-space footprint of the reflection ray cone at the hit, for SampleGrad with anisotropic filtering.
+// On the triangle the cone (width ConeWidth across the ray) covers an ellipse: ConeWidth across, ConeWidth / NoD along the ray's
+// projection. The old isotropic LOD used the long axis, which blurred everything seen at grazing angles (a floor in a mirror ball).
+// World vectors in the triangle plane map to UV through the edges: V = a*E1 + b*E2 (2x2 normal equations) -> a*dUV1 + b*dUV2.
+void OHOSRTUVFootprint(float3 W0, float3 W1, float3 W2, float2 UV0, float2 UV1, float2 UV2, float3 GeoNormal, float3 RayDirection,
+	float ConeWidth, out float2 GradAlong, out float2 GradAcross)
+{
+	GradAlong = 0;
+	GradAcross = 0;
+	const float3 E1 = W1 - W0;
+	const float3 E2 = W2 - W0;
+	const float A = dot(E1, E1);
+	const float B = dot(E1, E2);
+	const float C = dot(E2, E2);
+	const float Det = A * C - B * B;
+	if (!(Det > 1e-8f * A * C))
+	{
+		return; // degenerate triangle: zero gradients sample the top mip
+	}
+	const float InvDet = 1.0f / Det;
+	const float NoD = max(abs(dot(GeoNormal, RayDirection)), 0.05f);
+	float3 Along = RayDirection - GeoNormal * dot(RayDirection, GeoNormal);
+	const float AlongLength = length(Along);
+	Along = AlongLength > 1e-4f ? Along / AlongLength : normalize(E1);
+	const float3 VAlong = Along * (ConeWidth / NoD);
+	const float3 VAcross = cross(GeoNormal, Along) * ConeWidth;
+	const float2 DUV1 = UV1 - UV0;
+	const float2 DUV2 = UV2 - UV0;
+	float P = dot(VAlong, E1);
+	float Q = dot(VAlong, E2);
+	GradAlong = ((C * P - B * Q) * DUV1 + (A * Q - B * P) * DUV2) * InvDet;
+	P = dot(VAcross, E1);
+	Q = dot(VAcross, E2);
+	GradAcross = ((C * P - B * Q) * DUV1 + (A * Q - B * P) * DUV2) * InvDet;
+}
+
+FOHOSRTHitSurface OHOSRTGetHitSurface(uint InstanceIndex, uint SbtOffset, uint GeometryIndex, uint PrimitiveIndex, float2 Barycentrics,
+	float3 RayOrigin, float3 RayDirection, float HitT)
+{
+	FOHOSRTHitSurface Surface = (FOHOSRTHitSurface)0;
+	Surface.Albedo = FallbackAlbedo.xxx;
+	Surface.AO = 1.0f;
+	Surface.Opacity = 1.0f;
+	Surface.Normal = -RayDirection;
+	Surface.GeoNormal = -RayDirection;
+	Surface.TranslatedWorldPosition = RayOrigin + RayDirection * HitT;
+
+	const uint SegmentIndex = SbtOffset / RAY_TRACING_NUM_SHADER_SLOTS + GeometryIndex;
+	if (SegmentIndex >= OHOSRTNumSegments || InstanceIndex >= NumTLASInstances)
+	{
+		return Surface;
+	}
+	const FOHOSRTSegment Segment = OHOSRTSegments[SegmentIndex];
+	const FRayTracingSceneMetadataRecord Params = RayTracingSceneMetadata[SegmentIndex];
+	const FOHOSRTInstanceDesc Inst = TLASInstances[InstanceIndex];
+
+	const uint3 Indices = OHOSRTLoadIndices(Params, PrimitiveIndex);
+	const uint VertexStride = (Params.Config >> 8) & 0xFFu;
+	const float3 W0 = OHOSRTTransformPoint(Inst, VulkanLoadVertexPositionFloat3(Params.VertexBuffer, Indices.x, VertexStride));
+	const float3 W1 = OHOSRTTransformPoint(Inst, VulkanLoadVertexPositionFloat3(Params.VertexBuffer, Indices.y, VertexStride));
+	const float3 W2 = OHOSRTTransformPoint(Inst, VulkanLoadVertexPositionFloat3(Params.VertexBuffer, Indices.z, VertexStride));
+	const float3 GeoCross = cross(W2 - W0, W1 - W0);
+	const float WorldArea2 = length(GeoCross);
+	float3 GeoNormal = WorldArea2 > 1e-8f ? GeoCross / WorldArea2 : -RayDirection;
+	GeoNormal = dot(GeoNormal, RayDirection) > 0 ? -GeoNormal : GeoNormal;
+	Surface.Normal = GeoNormal;
+	Surface.GeoNormal = GeoNormal;
+	Surface.State = 1;
+
+	const float3 Bary = float3(1.0f - Barycentrics.x - Barycentrics.y, Barycentrics.x, Barycentrics.y);
+	const uint MaxIndex = max(Indices.x, max(Indices.y, Indices.z));
+
+	if ((Segment.VertexConfig & OHOSRT_VTX_HAS_TANGENT) != 0 && MaxIndex < Segment.TangentVertexCount)
+	{
+		const float3 LocalN = OHOSRTLoadTangentZ(Segment, Indices.x) * Bary.x + OHOSRTLoadTangentZ(Segment, Indices.y) * Bary.y + OHOSRTLoadTangentZ(Segment, Indices.z) * Bary.z;
+		float3 N = OHOSRTTransformNormal(Inst, LocalN);
+		const float LenN = length(N);
+		if (LenN > 1e-6f)
+		{
+			N /= LenN;
+			Surface.Normal = dot(N, GeoNormal) < 0 ? -N : N;
+		}
+	}
+
+	if (Segment.MaterialIndex >= OHOSRTNumMaterials)
+	{
+		return Surface;
+	}
+	const FOHOSRTMaterial Material = OHOSRTMaterials[Segment.MaterialIndex];
+	Surface.Albedo = Material.BaseColor.rgb;
+	Surface.OpacityMaskClipValue = (Material.Flags & OHOSRT_MAT_MASKED) != 0u ? Material.BaseColor.a : 0.0f;
+	Surface.Emissive = bHitEmissive ? Material.EmissiveColor.rgb * HitEmissiveScale : 0;
+	Surface.MaterialFlags = Material.Flags;
+	Surface.State = 2;
+
+	if ((Segment.VertexConfig & OHOSRT_VTX_VALID) != 0 && MaxIndex < Segment.TexCoordVertexCount)
+	{
+		const float2 UV0 = OHOSRTLoadUV0(Segment, Indices.x);
+		const float2 UV1 = OHOSRTLoadUV0(Segment, Indices.y);
+		const float2 UV2 = OHOSRTLoadUV0(Segment, Indices.z);
+		Surface.UV = UV0 * Bary.x + UV1 * Bary.y + UV2 * Bary.z;
+
+		// Ray cone width at the hit (flat-mirror estimate: camera-to-reflector distance + hit distance, times the pixel angle),
+		// scaled by 2^HitMipBias; the hardware turns the two UV gradients into a mip level and an anisotropic filter footprint.
+		const float PixelSpread = 2.0f / (View.ViewSizeAndInvSize.y * View.ViewToClip[1][1]);
+		const float ConeWidth = (length(RayOrigin - View.TranslatedWorldCameraOrigin) + HitT) * PixelSpread * exp2(HitMipBias);
+		float2 GradAlong;
+		float2 GradAcross;
+		OHOSRTUVFootprint(W0, W1, W2, UV0, UV1, UV2, GeoNormal, RayDirection, ConeWidth, GradAlong, GradAcross);
+
+		if (Material.AlbedoSlot != OHOSRT_INVALID_SLOT)
+		{
+			Texture2D AlbedoTexture = OHOSRTBindlessTextures[NonUniformResourceIndex(Material.AlbedoSlot)];
+			const float4 AlbedoSample = AlbedoTexture.SampleGrad(OHOSRTMaterialSampler, Surface.UV, GradAlong, GradAcross);
+			Surface.Albedo *= AlbedoSample.rgb;
+			Surface.Opacity = AlbedoSample.a;
+			Surface.bHasTexture = true;
+		}
+		// [OHOS-RT PORT] Material AO (brick / tile grout lines live in the AO map rather than in the albedo).
+		if (bHitAO != 0u && Material.AOSlot != OHOSRT_INVALID_SLOT)
+		{
+			Texture2D AOTexture = OHOSRTBindlessTextures[NonUniformResourceIndex(Material.AOSlot)];
+			Surface.AO = AOTexture.SampleGrad(OHOSRTMaterialSampler, Surface.UV, GradAlong, GradAcross).r;
+			Surface.bHasAO = true;
+		}
+		if (bHitEmissive && Material.EmissiveSlot != OHOSRT_INVALID_SLOT && any(Surface.Emissive > 0))
+		{
+			Texture2D EmissiveTexture = OHOSRTBindlessTextures[NonUniformResourceIndex(Material.EmissiveSlot)];
+			Surface.Emissive *= EmissiveTexture.SampleLevel(OHOSRTMaterialSampler, Surface.UV, 2.0f).rgb;
+		}
+	}
+	return Surface;
+}
+
+// [OHOS-RT PORT] Maleoon 955 driver workaround (r.OHOSRT.HitShading.SbtFromTLAS, device data of 2026-11-20). After
+// Proceed() has returned a candidate, automatic commits of opaque triangles no longer update
+// CommittedInstanceContributionToHitGroupIndex(): it keeps the value from the moment the first candidate was presented (0 when
+// nothing was committed then) or of the last candidate the shader committed. Every other committed getter is right. Wrong on
+// 11715 of 41834 rays that rejected a candidate in front of an opaque surface; indexing RayTracingSceneMetadata with it loads
+// vertices from address 0 (page fault, device lost). The instance index is right, so the offset is read from the TLAS instance
+// buffer instead (VkAccelerationStructureInstanceKHR: Misc.y = instanceShaderBindingTableRecordOffset | flags << 24), which
+// matched the true value on every ray. Set the CVar to 0 to test a fixed driver: the getter is then used as is.
+uint OHOSRTCommittedSbtOffset(uint InstanceIndex, uint DriverSbtOffset)
+{
+	if (bHitSbtFromTLAS != 0u && InstanceIndex < NumTLASInstances)
+	{
+		return TLASInstances[InstanceIndex].Misc.y & 0xFFFFFFu;
+	}
+	return DriverSbtOffset;
+}
+
+// Not in the 5.7.2 port. True when the material of an SBT segment is alpha tested, i.e. when a hit on it may be a hole
+// (OHOSRTGetHitSurface then tells: Surface.Opacity < Surface.OpacityMaskClipValue).
+bool OHOSRTIsSegmentMasked(uint SbtOffset, uint GeometryIndex)
+{
+	const uint SegmentIndex = SbtOffset / RAY_TRACING_NUM_SHADER_SLOTS + GeometryIndex;
+	if (SegmentIndex >= OHOSRTNumSegments)
+	{
+		return false;
+	}
+	const uint MaterialIndex = OHOSRTSegments[SegmentIndex].MaterialIndex;
+	if (MaterialIndex >= OHOSRTNumMaterials)
+	{
+		return false;
+	}
+	return (OHOSRTMaterials[MaterialIndex].Flags & OHOSRT_MAT_MASKED) != 0u;
+}
+
+bool OHOSRTIsHole(FOHOSRTHitSurface Surface)
+{
+	return (Surface.MaterialFlags & OHOSRT_MAT_MASKED) != 0u && Surface.Opacity < Surface.OpacityMaskClipValue;
+}

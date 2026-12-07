@@ -83,6 +83,16 @@ public:
 	bool bTwoSided = false;
 	bool bReverseCulling = false;
 
+	// [OHOS-RT PORT] Hit shading from mesh data for ray queries (OpenHarmony has no hit shaders on inline-only
+	// platforms, so the pass reads vertex attributes and material data itself). Filled by OHOSRTSetupMeshCommandHitShadingData
+	// (RayTracing/OHOSRTHitShading.cpp); the vertex buffers are resolved to RHI buffers every frame.
+	const FMaterialRenderProxy* OHOSRTMaterialProxy = nullptr;
+	const FVertexBuffer* OHOSRTTexCoordBuffer = nullptr; // UV0 stream
+	const FVertexBuffer* OHOSRTTangentBuffer = nullptr;  // TangentZ stream
+	uint32 OHOSRTTexCoordOffset = 0;                     // byte offset of UV0 of vertex 0
+	uint32 OHOSRTTangentOffset = 0;                      // byte offset of TangentZ of vertex 0
+	uint32 OHOSRTVertexConfig = 0;                       // OHOSRTVertexConfig bits + strides, see RayTracing/OHOSRTHitShading.h
+
 	RENDERER_API void SetRayTracingShaderBindingsForHitGroup(
 		FRayTracingLocalShaderBindingWriter* BindingWriter,
 		const TUniformBufferRef<FViewUniformShaderParameters>& ViewUniformBuffer,

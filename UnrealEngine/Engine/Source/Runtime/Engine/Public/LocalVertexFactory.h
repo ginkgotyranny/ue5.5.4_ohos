@@ -165,6 +165,13 @@ public:
 		return Data.NumTexCoords;
 	}
 
+	// [OHOS-RT PORT] Read-only stream layout for the OpenHarmony ray query hit shading. Cooked meshes on platforms
+	// without manual vertex fetch have no TexCoord/Tangent SRVs, so the shading pass reads the vertex buffers directly.
+	inline const FStaticMeshDataType& GetStaticMeshDataForOHOSRT() const
+	{
+		return Data;
+	}
+
 	FRHIUniformBuffer* GetUniformBuffer() const
 	{
 		return UniformBuffer.GetReference();

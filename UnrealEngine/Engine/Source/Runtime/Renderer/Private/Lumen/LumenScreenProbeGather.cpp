@@ -1759,6 +1759,19 @@ static void HairStrandsMarkUsedProbes(
 
 DECLARE_GPU_STAT(LumenScreenProbeGather);
 
+// LumenReferenceGather.cpp: brute force per pixel final gather used as a reference (r.Lumen.ReferenceGather)
+namespace Lumen
+{
+	extern bool UseReferenceGather(const FSceneViewFamily& ViewFamily);
+}
+extern FSSDSignalTextures RenderLumenReferenceGather(
+	FRDGBuilder& GraphBuilder,
+	const FScene* Scene,
+	const FSceneTextures& SceneTextures,
+	FLumenSceneFrameTemporaries& FrameTemporaries,
+	FViewInfo& View,
+	ERDGPassFlags ComputePassFlags);
+
 
 FSSDSignalTextures FDeferredShadingSceneRenderer::RenderLumenFinalGather(
 	FRDGBuilder& GraphBuilder,
@@ -1786,6 +1799,10 @@ FSSDSignalTextures FDeferredShadingSceneRenderer::RenderLumenFinalGather(
 	if (GLumenIrradianceFieldGather != 0)
 	{
 		Outputs = RenderLumenIrradianceFieldGather(GraphBuilder, SceneTextures, FrameTemporaries, View, TranslucencyVolumeRadianceCacheParameters, ComputePassFlags);
+	}
+	else if (Lumen::UseReferenceGather(*View.Family))
+	{
+		Outputs = RenderLumenReferenceGather(GraphBuilder, Scene, SceneTextures, FrameTemporaries, View, ComputePassFlags);
 	}
 	else if (Lumen::UseReSTIRGather(*View.Family, ShaderPlatform))
 	{

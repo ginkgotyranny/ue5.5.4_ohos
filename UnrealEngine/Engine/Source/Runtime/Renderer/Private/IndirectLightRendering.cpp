@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "IndirectLightRendering.h"
+#include "DiffuseIndirectVisualize.h"
 #include "RenderGraph.h"
 #include "PixelShaderUtils.h"
 #include "AmbientCubemapParameters.h"
@@ -1076,6 +1077,13 @@ void FDeferredShadingSceneRenderer::RenderDiffuseIndirectAndAmbientOcclusion(
 
 			auto& AllViewOutputs = AsyncLumenIndirectLightingOutputs.ViewOutputs;
 			auto& OutTextures = bDoComposite ? DenoiserOutputs : AllViewOutputs[ViewIndex].IndirectLightingTextures;
+
+			// For debugging views outside of the renderer: the first view's indirect diffuse lighting before it is
+			// multiplied by the diffuse colour (see DiffuseIndirectVisualize.h).
+			if (ViewIndex == 0 && bDoComposite && OutTextures.Textures[0] != nullptr && GraphBuilder.Blackboard.Get<FDiffuseIndirectVisualizeData>() == nullptr)
+			{
+				GraphBuilder.Blackboard.Create<FDiffuseIndirectVisualizeData>().LumenDiffuseIndirect = OutTextures.Textures[0];
+			}
 
 			if (ViewPipelineState.ReflectionsMethod == EReflectionsMethod::Lumen)
 			{

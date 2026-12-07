@@ -40,6 +40,7 @@
 #include "DecalRenderingCommon.h"
 #include "RendererPrivateUtils.h"
 #include "ODSC/ODSCManager.h"
+#include "RayTracing/OHOSRTHitShading.h" // [OHOS-RT PORT] UsePerMaterialSBT
 
 extern int32 GGPUSceneInstanceClearList;
 
@@ -1077,6 +1078,16 @@ void CacheRayTracingMeshBatch(
 		//       but GetDynamicInstancingHash is currently a public function, so changing the return type would be an API change
 		uint32 ShaderHash = Shader != nullptr ? GetTypeHash(Shader->GetHash()) : 0;
 		uint32 ShaderBindingsHash = RTMeshCommand.ShaderBindings.GetDynamicInstancingHash();
+
+#if PLATFORM_OPENHARMONY
+		// [OHOS-RT PORT] Without ray tracing shaders MaterialShader is null and ShaderBindings is empty, so this hash is the same for
+		// every material and primitives that share a mesh would share one SBT allocation whatever their materials. The ray query
+		// hit shading reads the material per SBT segment: keep different materials apart (r.OHOSRT.HitShading.PerMaterialSBT).
+		if (OHOSRTHitShading::UsePerMaterialSBT())
+		{
+			ShaderBindingsHash = HashCombine(ShaderBindingsHash, PointerHash(RTMeshCommand.OHOSRTMaterialProxy));
+		}
+#endif
 
 		Hash <<= 1; // TODO: It would probably be better to use some kind of proper 64 bit mix here?
 		Hash ^= (uint64(ShaderBindingsHash) << 32) | uint64(ShaderHash);

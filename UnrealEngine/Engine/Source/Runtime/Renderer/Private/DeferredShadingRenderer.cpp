@@ -105,6 +105,7 @@
 #include "GenerateMips.h"
 #include "Froxel/Froxel.h"
 #include "OHOSRTBindless.h" // [OHOS-RT PORT]
+#include "RayTracing/OHOSRTHitShading.h" // [OHOS-RT PORT]
 
 #if !UE_BUILD_SHIPPING
 #include "RenderCaptureInterface.h"
@@ -772,7 +773,8 @@ void FDeferredShadingSceneRenderer::SetupRayTracingLightDataForViews(FRDGBuilder
 		{
 			if (Lumen::IsUsingRayTracingLightingGrid(ViewFamily, View, GetViewPipelineState(View).DiffuseIndirectMethod)
 				|| GetRayTracingTranslucencyOptions(View).bEnabled
-				|| ViewFamily.EngineShowFlags.RayTracingDebug)
+				|| ViewFamily.EngineShowFlags.RayTracingDebug
+				|| OHOSRTHitShading::IsRequested(ViewFamily)) // [OHOS-RT PORT] ray query passes light their hits from this grid
 			{
 				bBuildLightGrid = true;
 			}
@@ -902,6 +904,10 @@ void FDeferredShadingSceneRenderer::WaitForRayTracingScene(FRDGBuilder& GraphBui
 	{
 		SetupLumenHardwareRayTracingHitGroupBuffer(GraphBuilder, ReferenceView);
 	}
+
+	// [OHOS-RT PORT] Vertex stream / material tables for shading ray query hits (inline-only platforms have no hit shaders).
+	// In this engine version the per-frame "dirty" bindings are all the visible bindings.
+	OHOSRTHitShading::SetupHitShadingData(GraphBuilder, *Scene, Views, ReferenceView.DirtyRayTracingShaderBindings);
 
 	const bool bIsPathTracing = ViewFamily.EngineShowFlags.PathTracing;
 

@@ -1531,6 +1531,13 @@ public:
 	// Buffer that stores the hit group data for Lumen passes that use MinimalPayload and inline ray tracing.
 	FRDGBufferRef LumenHardwareRayTracingHitDataBuffer = nullptr;
 
+	// [OHOS-RT PORT] Per-SBT-segment vertex stream / material records and the material table for shading ray query hits
+	// from mesh data (OHOSRTHitShading::SetupHitShadingData). Null when hit shading is unavailable or not wanted this frame.
+	FRDGBufferRef OHOSRTHitSegmentBuffer = nullptr;
+	FRDGBufferRef OHOSRTHitMaterialBuffer = nullptr;
+	uint32 OHOSRTNumHitSegments = 0;
+	uint32 OHOSRTNumHitMaterials = 0;
+
 	// Global Lumen parameters for CHS, AHS and inline
 	TUniformBufferRef<FLumenHardwareRayTracingUniformBufferParameters> LumenHardwareRayTracingUniformBuffer;
 

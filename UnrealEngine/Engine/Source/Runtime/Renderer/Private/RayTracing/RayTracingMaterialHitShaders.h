@@ -24,6 +24,9 @@ FRHIRayTracingShader* GetRayTracingDefaultMissShader(const FGlobalShaderMap* Sha
 FRHIRayTracingShader* GetRayTracingDefaultOpaqueShader(const FGlobalShaderMap* ShaderMap);
 FRHIRayTracingShader* GetRayTracingDefaultHiddenShader(const FGlobalShaderMap* ShaderMap);
 
+// [OHOS-RT PORT] Fills FRayTracingMeshCommand::OHOSRT* (UV/tangent streams, material proxy). Defined in OHOSRTHitShading.cpp.
+void OHOSRTSetupMeshCommandHitShadingData(FRayTracingMeshCommand& Command, const FMeshBatch& MeshBatch, const FMaterialRenderProxy& MaterialRenderProxy);
+
 class FRayTracingMeshProcessor
 {
 public:
@@ -65,6 +68,7 @@ protected:
 		FRayTracingMeshCommand SharedCommand;
 
 		SetupRayTracingMeshCommandMaskAndStatus(SharedCommand, MeshBatch, PrimitiveSceneProxy, MaterialResource, MaskMode);
+		OHOSRTSetupMeshCommandHitShadingData(SharedCommand, MeshBatch, MaterialRenderProxy); // [OHOS-RT PORT]
 
 		if (GRHISupportsRayTracingShaders)
 		{
