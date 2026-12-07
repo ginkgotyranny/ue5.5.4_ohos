@@ -83,6 +83,9 @@ struct FVulkanShaderHeader
 	FSHAHash					SourceHash;
 	uint32						SpirvCRC = 0;
 	uint8						WaveSize = 0;
+	// [OHOS-RT PORT] 1 when the compute shader declares OHOSRTBindlessBuffers[] / OHOSRTBindlessTextures[] in descriptor set 1
+	// (FVulkanOHOSRTBindlessTable). Its pipeline layout gets that set appended and the set is bound on dispatch.
+	uint8						bUsesOHOSRTBindlessTable = 0;
 
 	// For RayHitGroup shaders
 	enum class ERayHitGroupEntrypoint : uint8
@@ -152,6 +155,7 @@ inline FArchive& operator<<(FArchive& Ar, FVulkanShaderHeader& Header)
 	Ar << Header.SourceHash;
 	Ar << Header.SpirvCRC;
 	Ar << Header.WaveSize;
+	Ar << Header.bUsesOHOSRTBindlessTable; // [OHOS-RT PORT]
 	Ar << Header.RayGroupAnyHit;
 	Ar << Header.RayGroupIntersection;
 	Ar << Header.DebugName;

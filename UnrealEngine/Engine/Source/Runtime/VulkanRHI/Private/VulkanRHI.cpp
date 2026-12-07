@@ -5,6 +5,7 @@
 =============================================================================*/
 
 #include "VulkanRHIPrivate.h"
+#include "VulkanOHOSRTBindlessTable.h" // [OHOS-RT PORT]
 #include "BuildSettings.h"
 #include "HardwareInfo.h"
 #include "VulkanShaderResources.h"
@@ -1608,6 +1609,61 @@ void FVulkanDynamicRHI::RHIFinishExternalComputeWork(VkCommandBuffer InCommandBu
 	ImmediateContext.GetPendingGfxState()->Reset();
 }
 
+// [OHOS-RT PORT] Set-1 bindless table, see IVulkanDynamicRHI.h.
+bool FVulkanDynamicRHI::RHIOHOSRTBindlessIsAvailable() const
+{
+	return GetDevice()->GetOHOSRTBindlessTable() != nullptr;
+}
+
+void FVulkanDynamicRHI::RHIOHOSRTBindlessBeginUpdate()
+{
+	if (FVulkanOHOSRTBindlessTable* Table = GetDevice()->GetOHOSRTBindlessTable())
+	{
+		Table->BeginUpdate();
+	}
+}
+
+uint32 FVulkanDynamicRHI::RHIOHOSRTBindlessRegisterBuffer(FRHIBuffer* InBuffer, uint32 ByteOffset, uint32 ByteSize)
+{
+	FVulkanOHOSRTBindlessTable* Table = GetDevice()->GetOHOSRTBindlessTable();
+	FVulkanResourceMultiBuffer* Buffer = InBuffer ? ResourceCast(InBuffer) : nullptr;
+	if (!Table || !Buffer)
+	{
+		return FVulkanOHOSRTBindlessTable::InvalidSlot;
+	}
+	const uint32 BufferSize = (uint32)Buffer->GetCurrentSize();
+	if (ByteOffset >= BufferSize)
+	{
+		return FVulkanOHOSRTBindlessTable::InvalidSlot;
+	}
+	const uint32 Range = (ByteSize == 0) ? (BufferSize - ByteOffset) : FMath::Min(ByteSize, BufferSize - ByteOffset);
+	return Table->RegisterBuffer(Buffer->GetHandle(), (VkDeviceSize)Buffer->GetOffset() + ByteOffset, Range);
+}
+
+uint32 FVulkanDynamicRHI::RHIOHOSRTBindlessRegisterTexture(FRHITexture* InTexture)
+{
+	FVulkanOHOSRTBindlessTable* Table = GetDevice()->GetOHOSRTBindlessTable();
+	FVulkanTexture* Texture = InTexture ? ResourceCast(InTexture) : nullptr;
+	if (!Table || !Texture || !Texture->DefaultView)
+	{
+		return FVulkanOHOSRTBindlessTable::InvalidSlot;
+	}
+	return Table->RegisterImageView(Texture->DefaultView->GetTextureView().View);
+}
+
+void FVulkanDynamicRHI::RHIOHOSRTBindlessEndUpdate()
+{
+	if (FVulkanOHOSRTBindlessTable* Table = GetDevice()->GetOHOSRTBindlessTable())
+	{
+		Table->EndUpdate();
+	}
+}
+
+uint64 FVulkanDynamicRHI::RHIOHOSRTGetBufferDeviceAddress(FRHIBuffer* Buffer) const
+{
+	return Buffer ? static_cast<uint64>(ResourceCast(Buffer)->GetDeviceAddress()) : 0;
+}
+
 void FVulkanDynamicRHI::RHIRegisterWork(uint32 NumPrimitives)
 {
 	FVulkanCommandListContextImmediate& ImmediateContext = GetDevice()->GetImmediateContext();
@@ -1841,6 +1897,7 @@ void FVulkanDescriptorSetsLayoutInfo::GenerateHash(const TArrayView<FRHISamplerS
 
 	// Include the bind point in the hash, because we can have graphics and compute PSOs with the same descriptor info, and we don't want them to collide.
 	Hash = FCrc::MemCrc32(&BindPoint, sizeof(BindPoint), Hash);
+	Hash = FCrc::MemCrc32(&bUsesOHOSRTBindlessTable, sizeof(bUsesOHOSRTBindlessTable), Hash); // [OHOS-RT PORT]
 }
 
 static FCriticalSection GTypesUsageCS;

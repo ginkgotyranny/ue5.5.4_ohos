@@ -9,6 +9,7 @@
 #include "VulkanPendingState.h"
 #include "VulkanPipeline.h"
 #include "VulkanContext.h"
+#include "VulkanOHOSRTBindlessTable.h" // [OHOS-RT PORT]
 
 FVulkanDescriptorPool::FVulkanDescriptorPool(FVulkanDevice* InDevice, const FVulkanDescriptorSetsLayout& InLayout, uint32 MaxSetsAllocations)
 	: Device(InDevice)
@@ -366,6 +367,17 @@ void FVulkanPendingComputeState::PrepareForDispatch(FVulkanCmdBuffer* InCmdBuffe
 		if (bHasDescriptorSets)
 		{
 			CurrentState->BindDescriptorSets(CmdBuffer);
+		}
+
+		// [OHOS-RT PORT] Set-1 bindless table for shaders that declare it (see FVulkanOHOSRTBindlessTable).
+		const FVulkanLayout& Layout = CurrentPipeline->GetLayout();
+		if (Layout.GetDescriptorSetsLayout().bUsesOHOSRTBindlessTable)
+		{
+			if (FVulkanOHOSRTBindlessTable* Table = Device->GetOHOSRTBindlessTable())
+			{
+				const VkDescriptorSet TableSet = Table->GetDescriptorSet();
+				VulkanRHI::vkCmdBindDescriptorSets(CmdBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, Layout.GetPipelineLayout(), 1, 1, &TableSet, 0, nullptr);
+			}
 		}
 	}
 }

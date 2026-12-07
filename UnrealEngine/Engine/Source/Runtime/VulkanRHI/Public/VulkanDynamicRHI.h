@@ -88,6 +88,13 @@ public:
 	virtual void RHISetImageLayout(VkImage Image, VkImageLayout OldLayout, VkImageLayout NewLayout, const VkImageSubresourceRange& SubresourceRange) final override;
 	virtual void RHISetUploadImageLayout(VkImage Image, VkImageLayout OldLayout, VkImageLayout NewLayout, const VkImageSubresourceRange& SubresourceRange) final override;
 	virtual void RHIFinishExternalComputeWork(VkCommandBuffer InCommandBuffer) final override;
+	// [OHOS-RT PORT]
+	virtual bool   RHIOHOSRTBindlessIsAvailable() const final override;
+	virtual void   RHIOHOSRTBindlessBeginUpdate() final override;
+	virtual uint32 RHIOHOSRTBindlessRegisterBuffer(FRHIBuffer* Buffer, uint32 ByteOffset, uint32 ByteSize) final override;
+	virtual uint32 RHIOHOSRTBindlessRegisterTexture(FRHITexture* Texture) final override;
+	virtual void   RHIOHOSRTBindlessEndUpdate() final override;
+	virtual uint64 RHIOHOSRTGetBufferDeviceAddress(FRHIBuffer* Buffer) const final override;
 	virtual void RHIRegisterWork(uint32 NumPrimitives) final override;
 	virtual void RHISubmitUploadCommandBuffer() final override;
 	virtual void RHIVerifyResult(VkResult Result, const ANSICHAR* VkFuntion, const ANSICHAR* Filename, uint32 Line) final override;

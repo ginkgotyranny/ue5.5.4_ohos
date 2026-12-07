@@ -80,6 +80,16 @@ struct IVulkanDynamicRHI : public FDynamicRHI
 
 	virtual void           RHIVerifyResult(VkResult Result, const ANSICHAR* VkFuntion, const ANSICHAR* Filename, uint32 Line) = 0;
 
+	// [OHOS-RT PORT] Set-1 bindless table (rendering thread). Register* return the slot to index
+	// OHOSRTBindlessBuffers[] / OHOSRTBindlessTextures[] with, or 0xFFFFFFFF. Per update: Begin, Register*, End.
+	virtual bool   RHIOHOSRTBindlessIsAvailable() const = 0;
+	virtual void   RHIOHOSRTBindlessBeginUpdate() = 0;
+	virtual uint32 RHIOHOSRTBindlessRegisterBuffer(FRHIBuffer* Buffer, uint32 ByteOffset, uint32 ByteSize) = 0; // ByteSize 0 = rest of the buffer
+	virtual uint32 RHIOHOSRTBindlessRegisterTexture(FRHITexture* Texture) = 0;
+	virtual void   RHIOHOSRTBindlessEndUpdate() = 0;
+	// Vulkan device address of a buffer (every buffer carries SHADER_DEVICE_ADDRESS usage when ray tracing is enabled); 0 if unknown.
+	virtual uint64 RHIOHOSRTGetBufferDeviceAddress(FRHIBuffer* Buffer) const = 0;
+
 	static VULKANRHI_API void AddEnabledInstanceExtensionsAndLayers(TArrayView<const ANSICHAR* const> InInstanceExtensions, TArrayView<const ANSICHAR* const> InInstanceLayers);
 	static VULKANRHI_API void AddEnabledDeviceExtensionsAndLayers(TArrayView<const ANSICHAR* const> InDeviceExtensions, TArrayView<const ANSICHAR* const> InDeviceLayers);
 };

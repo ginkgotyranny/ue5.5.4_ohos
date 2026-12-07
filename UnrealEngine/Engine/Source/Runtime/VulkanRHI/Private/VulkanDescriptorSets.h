@@ -158,11 +158,17 @@ public:
 			return false;
 		}
 
+		if (bUsesOHOSRTBindlessTable != In.bUsesOHOSRTBindlessTable) // [OHOS-RT PORT]
+		{
+			return false;
+		}
+
 		return true;
 	}
 
 	void CopyFrom(const FVulkanDescriptorSetsLayoutInfo& Info)
 	{
+		bUsesOHOSRTBindlessTable = Info.bUsesOHOSRTBindlessTable; // [OHOS-RT PORT]
 		LayoutTypes = Info.LayoutTypes;
 		Hash = Info.Hash;
 		TypesUsageID = Info.TypesUsageID;
@@ -221,6 +227,9 @@ public:
 		}
 	};
 	TStaticArray<FStageInfo, ShaderStage::MaxNumStages> StageInfos;
+
+	// [OHOS-RT PORT] Compute layout whose pipeline layout appends FVulkanOHOSRTBindlessTable's set (must be set before FinalizeBindings, which hashes it).
+	bool bUsesOHOSRTBindlessTable = false;
 
 protected:
 	TMap<VkDescriptorType, uint32> LayoutTypes;

@@ -11,6 +11,7 @@
 #include "Serialization/MemoryReader.h"
 #include "VulkanLLM.h"
 #include "VulkanDescriptorSets.h"
+#include "VulkanOHOSRTBindlessTable.h" // [OHOS-RT PORT]
 #include "RHICoreShader.h"
 
 TAutoConsoleVariable<int32> GDynamicGlobalUBs(
@@ -694,6 +695,25 @@ void FVulkanLayout::Compile(FVulkanDescriptorSetLayoutMap& DSetLayoutMap)
 		const TArray<VkDescriptorSetLayout>& LayoutHandles = DescriptorSetLayout.GetHandles();
 		PipelineLayoutCreateInfo.setLayoutCount = LayoutHandles.Num();
 		PipelineLayoutCreateInfo.pSetLayouts = LayoutHandles.GetData();
+
+		// [OHOS-RT PORT] Shaders using the set-1 bindless table: append its layout. The shader compiler put the table
+		// at set 1, so the regular resources must occupy exactly set 0.
+		TArray<VkDescriptorSetLayout, TInlineAllocator<4>> OHOSRTLayoutHandles;
+		if (DescriptorSetLayout.bUsesOHOSRTBindlessTable)
+		{
+			FVulkanOHOSRTBindlessTable* Table = Device->GetOHOSRTBindlessTable();
+			if (Table && LayoutHandles.Num() == 1)
+			{
+				OHOSRTLayoutHandles.Append(LayoutHandles);
+				OHOSRTLayoutHandles.Add(Table->GetSetLayout());
+				PipelineLayoutCreateInfo.setLayoutCount = OHOSRTLayoutHandles.Num();
+				PipelineLayoutCreateInfo.pSetLayouts = OHOSRTLayoutHandles.GetData();
+			}
+			else
+			{
+				UE_LOG(LogVulkanRHI, Error, TEXT("[OHOSRT] shader needs the set-1 bindless table but table=%p regularSets=%d"), (void*)Table, LayoutHandles.Num());
+			}
+		}
 		//PipelineLayoutCreateInfo.pushConstantRangeCount = 0;
 		VERIFYVULKANRESULT(VulkanRHI::vkCreatePipelineLayout(Device->GetInstanceHandle(), &PipelineLayoutCreateInfo, VULKAN_CPU_ALLOCATOR, &PipelineLayout));
 	}

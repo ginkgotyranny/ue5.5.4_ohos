@@ -104,6 +104,7 @@
 #include "EnvironmentComponentsFlags.h"
 #include "GenerateMips.h"
 #include "Froxel/Froxel.h"
+#include "OHOSRTBindless.h" // [OHOS-RT PORT]
 
 #if !UE_BUILD_SHIPPING
 #include "RenderCaptureInterface.h"
@@ -3376,6 +3377,9 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder)
 				GraphBuilder.QueueTextureExtraction(SceneTextures.Color.Resolve, &ViewState->PrevFrameViewInfo.ScreenSpaceRayTracingInput);
 			}
 		}
+
+		// [OHOS-RT PORT] r.OHOSRT.BindlessTest: end-to-end test of the Vulkan set-1 bindless table.
+		OHOSRTBindless::AddSelfTestPasses(GraphBuilder, Views, SceneTextures);
 
 		// Finish rendering for each view.
 		if (ViewFamily.bResolveScene && ViewFamilyTexture)

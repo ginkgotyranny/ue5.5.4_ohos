@@ -57,5 +57,14 @@ public class Renderer : ModuleRules
 		DynamicallyLoadedModuleNames.AddRange(new string[] { "EyeTracker" });
 
 		RuntimeDependencies.Add("$(EngineDir)/Content/Renderer/TessellationTable.bin");
+
+		// [OHOS-RT PORT] OHOSRTBindless reaches the Vulkan RHI's set-1 bindless table through IVulkanDynamicRHI.
+		// Include-only: the interface is pure virtual and GetIVulkanDynamicRHI() is inline, so no link dependency is
+		// needed (linking VulkanRHI would be circular: VulkanRHI -> HeadMountedDisplay -> Renderer).
+		if (Target.Platform == UnrealTargetPlatform.OpenHarmony)
+		{
+			PrivateIncludePathModuleNames.Add("VulkanRHI");
+			AddEngineThirdPartyPrivateStaticDependencies(Target, "Vulkan");
+		}
 	}
 }

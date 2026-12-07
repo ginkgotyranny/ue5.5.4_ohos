@@ -439,6 +439,12 @@ public:
 		return BindlessDescriptorManager;
 	}
 
+	// [OHOS-RT PORT] Per-shader set-1 bindless table; null when the device lacks the descriptor-indexing features.
+	inline class FVulkanOHOSRTBindlessTable* GetOHOSRTBindlessTable() const
+	{
+		return OHOSRTBindlessTable;
+	}
+
 	inline TMap<uint32, FSamplerStateRHIRef>& GetSamplerMap()
 	{
 		return SamplerMap;
@@ -568,6 +574,7 @@ private:
 	FVulkanDescriptorPoolsManager* DescriptorPoolsManager = nullptr;
 
 	FVulkanBindlessDescriptorManager* BindlessDescriptorManager = nullptr;
+	class FVulkanOHOSRTBindlessTable* OHOSRTBindlessTable = nullptr; // [OHOS-RT PORT]
 
 	FVulkanShaderFactory ShaderFactory;
 

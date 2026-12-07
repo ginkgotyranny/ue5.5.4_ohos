@@ -666,6 +666,30 @@ static bool BuildShaderOutputFromSpirv(
 	FSpirvReflectBindings Bindings;
 	GatherSpirvReflectionBindings(Reflection, Bindings, SerializedOutput.UsedBindlessUB, InternalState);
 
+	// [OHOS-RT PORT] Per-shader set-1 bindless table (FVulkanOHOSRTBindlessTable): the compute shader declares
+	// ByteAddressBuffer OHOSRTBindlessBuffers[] and Texture2D OHOSRTBindlessTextures[]. Take them out of the regular
+	// (set 0) bindings, pin them to set 1 binding 0 / 1, and flag the header so the RHI appends and binds the table.
+	// Matched by name, so it works whether or not the HLSL rewrite kept their [[vk::binding]] attributes.
+	if (!InternalState.bSupportsBindless && InternalState.GetShaderFrequency() == SF_Compute)
+	{
+		auto MoveToTable = [&Reflection, &SerializedOutput](TArray<SpvReflectDescriptorBinding*>& BindingArray, const ANSICHAR* Name, uint32 TableBinding)
+		{
+			for (int32 Index = BindingArray.Num() - 1; Index >= 0; --Index)
+			{
+				const SpvReflectDescriptorBinding* Binding = BindingArray[Index];
+				if (Binding->name && FCStringAnsi::Strcmp(Binding->name, Name) == 0)
+				{
+					const SpvReflectResult Result = Reflection.ChangeDescriptorBindingNumbers(Binding, TableBinding, 1);
+					check(Result == SPV_REFLECT_RESULT_SUCCESS);
+					BindingArray.RemoveAt(Index);
+					SerializedOutput.Header.bUsesOHOSRTBindlessTable = 1;
+				}
+			}
+		};
+		MoveToTable(Bindings.SBufferUAVs, "OHOSRTBindlessBuffers", 0);
+		MoveToTable(Bindings.TextureSRVs, "OHOSRTBindlessTextures", 1);
+	}
+
 	const FString UBOGlobalsNameSpv(ANSI_TO_TCHAR(CrossCompiler::FShaderConductorContext::GetIdentifierTable().GlobalsUniformBuffer));
 	const FString UBORootParamNameSpv(FShaderParametersMetadata::kRootUniformBufferBindingName);
 

@@ -20,6 +20,7 @@
 #include "VulkanRayTracing.h"
 #include "VulkanDescriptorSets.h"
 #include "VulkanChunkedPipelineCache.h"
+#include "VulkanOHOSRTBindlessTable.h" // [OHOS-RT PORT]
 
 TAutoConsoleVariable<int32> GRHIAllowAsyncComputeCvar(
 	TEXT("r.Vulkan.AllowAsyncCompute"),
@@ -1222,6 +1223,12 @@ void FVulkanDevice::InitGPU()
 	BindlessDescriptorManager = new FVulkanBindlessDescriptorManager(this);
 	BindlessDescriptorManager->Init();
 
+	// [OHOS-RT PORT] Only when UE's own bindless is off: both would claim descriptor set 1.
+	if (!BindlessDescriptorManager->IsSupported())
+	{
+		OHOSRTBindlessTable = FVulkanOHOSRTBindlessTable::Create(*this);
+	}
+
 	PipelineStateCache = new FVulkanPipelineStateCacheManager(this);
 
 	TArray<FString> CacheFilenames = FVulkanPlatform::GetPSOCacheFilenames();
@@ -1383,6 +1390,9 @@ void FVulkanDevice::Destroy()
 #endif // VULKAN_SUPPORTS_GPU_CRASH_DUMPS
 
 	DeferredDeletionQueue.Clear();
+
+	delete OHOSRTBindlessTable; // [OHOS-RT PORT]
+	OHOSRTBindlessTable = nullptr;
 
 	BindlessDescriptorManager->Deinit();
 	delete BindlessDescriptorManager;

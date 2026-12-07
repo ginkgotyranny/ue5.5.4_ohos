@@ -1,0 +1,47 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+// [OHOS-RT PORT] End-to-end test of the Vulkan set-1 bindless table (FVulkanOHOSRTBindlessTable), r.OHOSRT.BindlessTest 1.
+// Top half: green where every word read through OHOSRTBindlessBuffers[] matches the uploaded pattern (Word * 3 + 7), red otherwise.
+// Bottom half: left samples OHOSRTBindlessTextures[TextureSlotA] (white texture), right [TextureSlotB] (black texture).
+// Magenta: a slot failed to register.
+
+#include "../Common.ush"
+
+[[vk::binding(0, 1)]] ByteAddressBuffer OHOSRTBindlessBuffers[];
+[[vk::binding(1, 1)]] Texture2D OHOSRTBindlessTextures[];
+
+uint BufferSlot;
+uint TextureSlotA;
+uint TextureSlotB;
+uint NumWords;
+SamplerState TestSampler;
+RWTexture2D<float4> RWOutput;
+
+[numthreads(8, 8, 1)]
+void MainCS(uint3 DispatchThreadId : SV_DispatchThreadID)
+{
+	const uint2 LocalPixel = DispatchThreadId.xy;
+	const uint2 ViewSize = uint2(View.ViewSizeAndInvSize.xy);
+	if (any(LocalPixel >= ViewSize))
+	{
+		return;
+	}
+
+	float4 Color;
+	if (BufferSlot == 0xFFFFFFFFu || TextureSlotA == 0xFFFFFFFFu || TextureSlotB == 0xFFFFFFFFu)
+	{
+		Color = float4(1, 0, 1, 1);
+	}
+	else if (LocalPixel.y < ViewSize.y / 2)
+	{
+		const uint Word = LocalPixel.x % NumWords;
+		const uint Value = OHOSRTBindlessBuffers[NonUniformResourceIndex(BufferSlot)].Load(Word * 4);
+		Color = (Value == Word * 3u + 7u) ? float4(0, 1, 0, 1) : float4(1, 0, 0, 1);
+	}
+	else
+	{
+		const uint Slot = (LocalPixel.x < ViewSize.x / 2) ? TextureSlotA : TextureSlotB;
+		Color = float4(OHOSRTBindlessTextures[NonUniformResourceIndex(Slot)].SampleLevel(TestSampler, float2(0.5f, 0.5f), 0).rgb, 1);
+	}
+
+	RWOutput[LocalPixel + uint2(View.ViewRectMin.xy)] = Color;
+}
