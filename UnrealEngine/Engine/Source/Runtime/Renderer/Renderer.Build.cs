@@ -48,6 +48,7 @@ public class Renderer : ModuleRules
 				"RHI",
 				"MaterialShaderQualitySettings",
 				"TraceLog",
+				"OpenHarmonyXEngine", // [OHOS-RT PORT] Huawei XEngine Kit NNGI (r.Lumen.NNGI); stub off OpenHarmony
 			}
 		);
 

@@ -1,0 +1,169 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+
+/*=============================================================================
+	LumenNNGI.usf
+
+	[OHOS-RT PORT] Training samples of the neural network global illumination of Huawei XEngine Kit (r.Lumen.NNGI,
+	LumenNNGI.cpp). One thread = one training pixel: a ray from the training camera finds a surface, whose position,
+	normal and base colour are the sample's features, and ray query path tracing (LumenRayQueryPathTracing.ush, the same
+	tracer as the RT reference, r.Lumen.ReferenceGather.Mode 1) estimates the indirect light arriving there with
+	cosine distributed bounces. Its target (TrainingTarget) is the irradiance E (2, default), E / PI (1) or the base colour
+	times E / PI (0, the UE 4.26 OHOSRT kit's). Measured on the device (r.NNGI.Stats fit): XEG returns the inference base
+	colour / PI times what it learnt, without dividing the targets by the training base colour, so the irradiance makes it
+	return the reflected radiance base colour x E / PI, and the kit's target came back as base colour^2 x E / PI^2.
+
+	A ray that sees the sky (or an unlit surface) writes the kit's "sky sample": position 0, normal +Z, base colour 0,
+	target = the sky radiance in its direction. The alpha channels carry the kit's constants (TrainingAlpha).
+	Positions are clamped into XEG's scene bounds: on the Mate 80 Pro a position outside them ends in a GPU page fault.
+=============================================================================*/
+
+// TODO: Remove hair dependency
+#include "../HairStrands/HairStrandsVoxelPageCommonStruct.ush"
+
+#include "/Engine/Shared/RayTracingTypes.h"
+#include "../Common.ush"
+#include "../MonteCarlo.ush"
+#include "../SceneTextureParameters.ush"
+#include "../RayTracing/RayGenUtils.ush"
+
+#include "LumenCardCommon.ush"
+#include "LumenTracingCommon.ush"
+#include "LumenHardwareRayTracingCommon.ush"
+
+RaytracingAccelerationStructure TLAS;
+
+#if LUMEN_HARDWARE_INLINE_RAYTRACING
+	StructuredBuffer<FHitGroupRootConstants> HitGroupData;
+	StructuredBuffer<FRayTracingSceneMetadataRecord> RayTracingSceneMetadata;
+#endif // LUMEN_HARDWARE_INLINE_RAYTRACING
+
+uint MaxTraversalIterations;
+float SurfaceBias;
+float MaxTraceDistance;
+uint ReferenceMaxBounces;
+uint ReferenceShadowCulling;
+
+#include "LumenRayQueryPathTracing.ush"
+
+RWTexture2D<float4> RWTrainingPosition;
+RWTexture2D<float4> RWTrainingNormal;
+RWTexture2D<float4> RWTrainingBaseColor;
+RWTexture2D<float4> RWTrainingGI;
+
+uint2 TrainingSize;
+float4x4 TrainingClipToTranslatedWorld;   // training camera, UE clip space (y up, reversed Z)
+float3 TrainingTranslatedCameraOrigin;
+float3 TrainingPreViewTranslation;        // world = translated world - this
+uint TrainingFrameIndex;
+uint TrainingSamples;                     // cosine distributed paths averaged per sample
+uint TrainingJitter;                      // 0: the ray goes through the centre of its training pixel
+uint TrainingTarget;                      // 0: base colour x E / PI (kit), 1: E / PI, 2: irradiance E (XEG returns base colour / PI x it)
+float TrainingScale;                      // radiance -> stored value (pre-exposure x r.NNGI.TrainingScale)
+float TrainingPrimaryTMin;
+float2 TrainingAlpha;                     // .x base colour alpha, .y GI alpha
+float3 TrainingAabbMin;                   // XEG's scene bounds (world), shrunk a bit: XEG faults on positions outside them
+float3 TrainingAabbMax;
+uint TrainingDebugTarget;                 // 1: contract test, the target is PI x the position normalised into the scene bounds
+float3 DebugAabbMin;                      //    (r.NNGI.Debug 5 shows the same function of the training positions)
+float3 DebugAabbSize;
+uint TrainingAlphaLayout;                 // 1: Huawei's sample (position.w / base colour.w = octahedral normal x / y), 0: the kit
+float TrainingWorldScale;                 // units XEG gets per cm (0.01: metres, like Huawei's sample)
+
+// Octahedral encoding as in the training shader of Huawei's NNGI sample (decoded from its SPIR-V).
+float2 NNGIOctahedralEncode(float3 N)
+{
+	N /= max(abs(N.x) + abs(N.y) + abs(N.z), 1.0e-6f);
+	const float SignX = N.x >= 0.0f ? 1.0f : -1.0f;
+	const float SignY = N.y >= 0.0f ? 1.0f : -1.0f;
+	const float2 Wrapped = float2((1.0f - abs(N.y)) * SignX, (1.0f - abs(N.x)) * SignY);
+	return N.z <= 0.0f ? Wrapped : N.xy;
+}
+
+LUMEN_HARDWARE_RAY_TRACING_ENTRY(LumenNNGITrainingHardwareRayTracing)
+{
+	const uint2 Pixel = DispatchThreadIndex.xy;
+	if (any(Pixel >= TrainingSize))
+	{
+		return;
+	}
+
+	float2 Offset = 0.5f;
+	if (TrainingJitter != 0)
+	{
+		Offset = (Rand3DPCG16(int3(Pixel, TrainingFrameIndex * 7919u + 3u)).xy + 0.5f) / 65536.0f;
+	}
+	// top row of the image = top of the screen = clip y +1
+	const float2 ClipXY = float2((Pixel.x + Offset.x) / TrainingSize.x * 2.0f - 1.0f, 1.0f - (Pixel.y + Offset.y) / TrainingSize.y * 2.0f);
+	// any depth in front of the camera gives a point on the ray (reversed Z: 1 = near plane, 0 = infinitely far)
+	const float4 PointOnRay = mul(float4(ClipXY, 0.5f, 1.0f), TrainingClipToTranslatedWorld);
+	const float3 Direction = normalize(PointOnRay.xyz / PointOnRay.w - TrainingTranslatedCameraOrigin);
+
+	FRayDesc Ray;
+	Ray.Origin = TrainingTranslatedCameraOrigin;
+	Ray.Direction = Direction;
+	Ray.TMin = TrainingPrimaryTMin;
+	Ray.TMax = MaxTraceDistance;
+
+	float3 Position = 0.0f;
+	float3 Normal = float3(0.0f, 0.0f, 1.0f);
+	float3 BaseColor = 0.0f;
+	float3 Target = 0.0f;
+
+	FOHOSRTHitSurface Surface;
+	const bool bSurface = ReferenceTraceSurface(Ray, Surface) && (Surface.MaterialFlags & OHOSRT_MAT_UNLIT) == 0;
+	if (bSurface)
+	{
+		Position = Surface.TranslatedWorldPosition - TrainingPreViewTranslation;
+		Normal = Surface.Normal;
+		BaseColor = Surface.Albedo;
+
+		float3 Incoming = 0.0f;
+		for (uint SampleIndex = 0; SampleIndex < TrainingSamples; ++SampleIndex)
+		{
+			const uint Seed = TrainingFrameIndex * TrainingSamples + SampleIndex;
+			const float2 E = (Rand3DPCG16(int3(Pixel, Seed * 13u + 1u)).xy + 0.5f) / 65536.0f;
+
+			// Cosine distributed directions: their mean radiance is the irradiance divided by PI.
+			float3 BounceDirection = TangentToWorld(CosineSampleHemisphere(E).xyz, Surface.Normal);
+			const float GeoNoD = dot(BounceDirection, Surface.GeoNormal);
+			if (GeoNoD < 0.0f)
+			{
+				BounceDirection -= 2.0f * GeoNoD * Surface.GeoNormal;
+			}
+
+			FRayDesc BounceRay;
+			BounceRay.Origin = Surface.TranslatedWorldPosition + Surface.GeoNormal * SurfaceBias;
+			BounceRay.Direction = BounceDirection;
+			BounceRay.TMin = 0.0f;
+			BounceRay.TMax = MaxTraceDistance;
+
+			// the tracer draws its own random numbers per pixel / seed; shift the pixel so they differ from E
+			Incoming += ReferenceTracePath(BounceRay, Pixel + uint2(0u, 4096u), Seed);
+		}
+		Incoming /= max((float)TrainingSamples, 1.0f);
+		// Incoming = mean radiance of cosine distributed directions = irradiance E / PI
+		Target = TrainingTarget == 0 ? BaseColor * Incoming : (TrainingTarget == 2 ? PI * Incoming : Incoming);
+	}
+	else
+	{
+		Target = EvaluateSkyRadiance(Direction) * (TrainingTarget == 2 ? PI : 1.0f);
+	}
+
+	// The GPU faults (device lost) when a sample lies outside sceneAabb, so every position is kept inside, the kit's sky
+	// sample position 0 included.
+	Position = clamp(Position, TrainingAabbMin, TrainingAabbMax);
+
+	if (TrainingDebugTarget != 0)
+	{
+		// With the irradiance target XEG returns base colour / PI x this, which the resolve divides by the base colour:
+		// the view then shows the normalised position where XEG believes each pixel is.
+		Target = bSurface ? PI * saturate((Position - DebugAabbMin) / DebugAabbSize) : 0.0f;
+	}
+
+	const float2 Octahedral = NNGIOctahedralEncode(Normal);
+	const bool bSampleAlphas = TrainingAlphaLayout != 0;
+	RWTrainingPosition[Pixel] = float4(Position * TrainingWorldScale, bSampleAlphas ? Octahedral.x : 0.0f);
+	RWTrainingNormal[Pixel] = float4(Normal, bSampleAlphas ? 1.0f : 0.0f);
+	RWTrainingBaseColor[Pixel] = float4(BaseColor, bSampleAlphas ? Octahedral.y : TrainingAlpha.x);
+	RWTrainingGI[Pixel] = float4(-min(-Target * TrainingScale, 0.0f), bSampleAlphas ? 0.0f : TrainingAlpha.y);   // NaN and negatives become 0
+}

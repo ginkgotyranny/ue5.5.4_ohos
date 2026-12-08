@@ -126,10 +126,16 @@ namespace Lumen
 	}
 }
 
-// The reference gather is the pass that shades ray query hits from mesh data (see OHOSRTHitShading.h).
+namespace Lumen
+{
+	extern bool UseNNGI(const FSceneViewFamily& ViewFamily);
+}
+
+// The passes that shade ray query hits from mesh data (see OHOSRTHitShading.h): the reference gather in its path tracing
+// mode and the training samples of the XEngine NNGI (LumenNNGI.cpp).
 bool OHOSRTHitShading::IsRequested(const FSceneViewFamily& ViewFamily)
 {
-	return Lumen::UseReferenceGatherPathTracing(ViewFamily);
+	return Lumen::UseReferenceGatherPathTracing(ViewFamily) || Lumen::UseNNGI(ViewFamily);
 }
 
 #if RHI_RAYTRACING

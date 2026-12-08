@@ -1763,7 +1763,15 @@ DECLARE_GPU_STAT(LumenScreenProbeGather);
 namespace Lumen
 {
 	extern bool UseReferenceGather(const FSceneViewFamily& ViewFamily);
+	extern bool UseNNGI(const FSceneViewFamily& ViewFamily);
 }
+extern FSSDSignalTextures RenderLumenNNGI(
+	FRDGBuilder& GraphBuilder,
+	const FScene* Scene,
+	const FSceneTextures& SceneTextures,
+	FLumenSceneFrameTemporaries& FrameTemporaries,
+	FViewInfo& View,
+	ERDGPassFlags ComputePassFlags);
 extern FSSDSignalTextures RenderLumenReferenceGather(
 	FRDGBuilder& GraphBuilder,
 	const FScene* Scene,
@@ -1799,6 +1807,11 @@ FSSDSignalTextures FDeferredShadingSceneRenderer::RenderLumenFinalGather(
 	if (GLumenIrradianceFieldGather != 0)
 	{
 		Outputs = RenderLumenIrradianceFieldGather(GraphBuilder, SceneTextures, FrameTemporaries, View, TranslucencyVolumeRadianceCacheParameters, ComputePassFlags);
+	}
+	else if (Lumen::UseNNGI(*View.Family))
+	{
+		// [OHOS-RT PORT] neural network GI of Huawei XEngine Kit (LumenNNGI.cpp)
+		Outputs = RenderLumenNNGI(GraphBuilder, Scene, SceneTextures, FrameTemporaries, View, ComputePassFlags);
 	}
 	else if (Lumen::UseReferenceGather(*View.Family))
 	{

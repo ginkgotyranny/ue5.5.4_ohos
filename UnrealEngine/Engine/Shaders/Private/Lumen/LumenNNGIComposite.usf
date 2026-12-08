@@ -1,0 +1,222 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+
+/*=============================================================================
+	LumenNNGIComposite.usf
+
+	[OHOS-RT PORT] The two passes around the NNGI of Huawei XEngine Kit that need no ray tracing (r.Lumen.NNGI,
+	LumenNNGI.cpp):
+	  NNGIInferenceInputsPS  the G-buffer of the view rect as XEG wants it: device Z in a depth image, world normal,
+	                         base colour (alpha: metallic or 1).
+	  NNGIResolveCS          the low resolution XEG output -> the diffuse indirect lighting the Lumen composite
+	                         multiplies with the diffuse colour (pre-exposed, at scene texture resolution).
+=============================================================================*/
+
+#include "../Common.ush"
+#include "../DeferredShadingCommon.ush"
+
+int2 InferenceViewRectMin;
+uint InferenceBaseColorAlphaMode;   // 0: metallic, 1: 1.0
+uint InferenceClampDepth;           // 1: depths whose point lies outside the box below are moved onto it along the camera ray
+uint InferenceWhiteBaseColor;       // 1: XEG gets base colour 1 (it multiplies its result by base colour / PI)
+float InferenceDepthOverride;       // >= 0: every pixel gets this device Z (diagnosis: does XEG use the depth?)
+uint InferenceDepthMode;            // 0: UE's reversed device Z, 1: standard Z (1 - device Z), 2: standard Z with a finite far plane,
+                                    // 3: reversed Z with a finite far plane (the projection matrices XEG gets match each)
+float InferenceNear;                // near and far plane of modes 2 and 3 (view depth, cm)
+float InferenceFar;
+float3 InferenceAabbMin;            // XEG's scene bounds, translated world, shrunk a bit
+float3 InferenceAabbMax;
+
+float NNGISafeInverse(float X)
+{
+	return abs(X) > 1.0e-12f ? 1.0f / X : (X >= 0.0f ? 1.0e12f : -1.0e12f);
+}
+
+// The view depths [x, y] between which Origin + DirPerDepth * Depth lies inside the box (x > y: never).
+float2 NNGIBoxDepthRange(float3 Origin, float3 DirPerDepth, float3 BoxMin, float3 BoxMax)
+{
+	const float3 InvDir = float3(NNGISafeInverse(DirPerDepth.x), NNGISafeInverse(DirPerDepth.y), NNGISafeInverse(DirPerDepth.z));
+	const float3 T0 = (BoxMin - Origin) * InvDir;
+	const float3 T1 = (BoxMax - Origin) * InvDir;
+	const float3 TNear = min(T0, T1);
+	const float3 TFar = max(T0, T1);
+	return float2(max(max(TNear.x, TNear.y), TNear.z), min(min(TFar.x, TFar.y), TFar.z));
+}
+
+void NNGIInferenceInputsPS(
+	float4 SvPosition : SV_POSITION,
+	out float4 OutNormal : SV_Target0,
+	out float4 OutBaseColor : SV_Target1,
+	out float OutDepth : SV_Depth)
+{
+	// the targets have exactly the size of the view rect
+	const float2 ViewPixel = floor(SvPosition.xy) + 0.5f;
+	const float2 BufferUV = (ViewPixel + float2(InferenceViewRectMin)) * View.BufferSizeAndInvSize.zw;
+
+	const FGBufferData GBuffer = GetGBufferData(BufferUV);		// reads the SceneTexturesStruct uniform buffer
+	float DeviceZ = LookupDeviceZ(BufferUV);
+	const bool bSurface = GBuffer.ShadingModelID != SHADINGMODELID_UNLIT && DeviceZ > 0.0f;
+
+	if (InferenceClampDepth != 0)
+	{
+		// XEG reconstructs a world position from every depth (sky included) and the GPU faults on positions outside its
+		// scene bounds: keep the reconstructed point inside them, on the same camera ray.
+		const float2 ScreenPos = ViewPixel * View.ViewSizeAndInvSize.zw * float2(2.0f, -2.0f) + float2(-1.0f, 1.0f);
+		const float3 Origin = View.TranslatedWorldCameraOrigin;
+		const float3 DirPerDepth = mul(float4(ScreenPos, 1.0f, 1.0f), View.ScreenToTranslatedWorld).xyz - Origin;
+		const float2 Range = NNGIBoxDepthRange(Origin, DirPerDepth, InferenceAabbMin, InferenceAabbMax);
+		if (Range.x <= Range.y && Range.y > 0.0f)
+		{
+			const float SceneDepth = DeviceZ > 0.0f ? ConvertFromDeviceZ(DeviceZ) : 1.0e30f;	// device Z 0: infinitely far
+			const float ClampedDepth = clamp(SceneDepth, max(Range.x, 0.0f), Range.y);
+			if (ClampedDepth != SceneDepth)
+			{
+				DeviceZ = ConvertToDeviceZ(ClampedDepth);
+			}
+		}
+	}
+
+	if (InferenceDepthOverride >= 0.0f)
+	{
+		DeviceZ = InferenceDepthOverride;
+	}
+	if (InferenceDepthMode == 1)
+	{
+		DeviceZ = 1.0f - DeviceZ;
+	}
+	else if (InferenceDepthMode >= 2)
+	{
+		const float SceneDepth = DeviceZ > 0.0f ? ConvertFromDeviceZ(DeviceZ) : InferenceFar;
+		const float Z = clamp(SceneDepth, InferenceNear, InferenceFar);
+		DeviceZ = InferenceDepthMode == 2
+			? InferenceFar / (InferenceFar - InferenceNear) * (1.0f - InferenceNear / Z)
+			: InferenceNear * (InferenceFar - Z) / (Z * (InferenceFar - InferenceNear));
+	}
+
+	const float3 InferenceBaseColor = InferenceWhiteBaseColor != 0 ? float3(1.0f, 1.0f, 1.0f) : GBuffer.BaseColor;
+	OutNormal = float4(bSurface ? GBuffer.WorldNormal : float3(0.0f, 0.0f, 1.0f), 0.0f);
+	OutBaseColor = float4(bSurface ? InferenceBaseColor : float3(0.0f, 0.0f, 0.0f), InferenceBaseColorAlphaMode == 0 ? GBuffer.Metallic : 1.0f);
+	OutDepth = DeviceZ;
+}
+
+Texture2D<float4> NNGIOutput;
+Texture2D<float4> NNGIInferenceNormal;
+Texture2D<float4> NNGIInferenceBaseColor;
+Texture2D<float4> NNGITrainingGI;
+Texture2D<float4> NNGITrainingPosition;
+SamplerState BilinearClampSampler;
+SamplerState PointClampSampler;
+
+RWTexture2DArray<float4> RWDiffuseIndirect;
+RWTexture2DArray<float4> RWBlackIndirect;
+
+int2 ResolveViewSize;
+int2 ResolveViewRectMin;
+uint OutputDecode;        // 1: the output holds sRGB encoded values
+float OutputScale;        // undoes r.NNGI.TrainingScale, times r.NNGI.OutputScale (the training pre-exposure stays: DiffuseIndirect is pre-exposed)
+uint TrainingTarget;      // what XEG learnt: 0 base colour x E / PI, 1 E / PI, 2 E
+float MinBaseColor;
+uint DebugMode;
+float DebugScale;         // brightness of the debug views
+float3 DebugAabbMin;      // debug 5: training position normalised into the scene bounds
+float3 DebugAabbSize;
+
+float2 NNGIOutputSize;    // XEG's output image (r.NNGI.OutputSize)
+
+float NNGIDecodeSRGBChannel(float Encoded)
+{
+	return Encoded <= 0.04045f ? Encoded / 12.92f : pow((Encoded + 0.055f) / 1.055f, 2.4f);
+}
+
+float3 NNGIDecodeSRGB(float3 Encoded)
+{
+	return float3(NNGIDecodeSRGBChannel(Encoded.r), NNGIDecodeSRGBChannel(Encoded.g), NNGIDecodeSRGBChannel(Encoded.b));
+}
+
+[numthreads(8, 8, 1)]
+void NNGIResolveCS(uint3 DispatchThreadId : SV_DispatchThreadID)
+{
+	const uint2 ViewCoord = DispatchThreadId.xy;
+	if (any(ViewCoord >= (uint2)ResolveViewSize))
+	{
+		return;
+	}
+	const uint2 PixelCoord = ViewCoord + (uint2)ResolveViewRectMin;
+	// the inference images (and so the output) cover exactly the view rect
+	const float2 UV = (float2(ViewCoord) + 0.5f) / float2(ResolveViewSize);
+
+	float3 Output = NNGIOutput.SampleLevel(BilinearClampSampler, UV, 0).rgb;
+	if (OutputDecode != 0)
+	{
+		Output = NNGIDecodeSRGB(saturate(Output));
+	}
+	Output *= OutputScale;
+
+	const float3 BaseColor = NNGIInferenceBaseColor.Load(int3(ViewCoord, 0)).rgb;
+
+	float3 Lighting = Output;
+	if (DebugMode == 0)
+	{
+		// XEG returns the inference base colour / PI times what it learnt (device measurement), each output texel with the
+		// base colour at its centre. The composite wants E / PI (it multiplies it with the diffuse colour at full
+		// resolution): divide every texel by the base colour where XEG took it, then interpolate. Dividing the
+		// interpolated output by the full resolution base colour left seams along base colour edges.
+		const float2 TexelPos = UV * NNGIOutputSize - 0.5f;
+		const float2 BaseTexel = floor(TexelPos);
+		const float2 Frac = TexelPos - BaseTexel;
+		Lighting = 0.0f;
+		for (int J = 0; J < 2; ++J)
+		{
+			for (int I = 0; I < 2; ++I)
+			{
+				const float2 TexelUV = (clamp(BaseTexel + float2(I, J), 0.0f, NNGIOutputSize - 1.0f) + 0.5f) / NNGIOutputSize;
+				float3 TexelOutput = NNGIOutput.SampleLevel(PointClampSampler, TexelUV, 0).rgb;
+				if (OutputDecode != 0)
+				{
+					TexelOutput = NNGIDecodeSRGB(saturate(TexelOutput));
+				}
+				TexelOutput *= OutputScale;
+				const float3 A = InferenceWhiteBaseColor != 0 ? float3(1.0f, 1.0f, 1.0f)
+					: max(NNGIInferenceBaseColor.SampleLevel(BilinearClampSampler, TexelUV, 0).rgb, MinBaseColor);
+				float3 TexelLighting;
+				if (TrainingTarget == 0)
+				{
+					TexelLighting = TexelOutput * PI / (A * A);
+				}
+				else if (TrainingTarget == 1)
+				{
+					TexelLighting = TexelOutput * PI / A;
+				}
+				else
+				{
+					TexelLighting = TexelOutput / A;
+				}
+				const float Weight = (I != 0 ? Frac.x : 1.0f - Frac.x) * (J != 0 ? Frac.y : 1.0f - Frac.y);
+				Lighting += Weight * TexelLighting;
+			}
+		}
+	}
+	else if (DebugMode == 2)
+	{
+		Lighting = NNGIInferenceNormal.Load(int3(ViewCoord, 0)).rgb * 0.5f + 0.5f;
+	}
+	else if (DebugMode == 3)
+	{
+		Lighting = BaseColor;
+	}
+	else if (DebugMode == 4)
+	{
+		Lighting = NNGITrainingGI.SampleLevel(PointClampSampler, UV, 0).rgb * OutputScale;
+	}
+	else if (DebugMode == 5)
+	{
+		// the training positions are in XEG's units (r.NNGI.WorldScale): DebugAabb* are given in the same units
+		Lighting = saturate((NNGITrainingPosition.SampleLevel(PointClampSampler, UV, 0).xyz - DebugAabbMin) / DebugAabbSize);
+	}
+	if (DebugMode != 0)
+	{
+		Lighting *= DebugScale;
+	}
+
+	RWDiffuseIndirect[uint3(PixelCoord, 0)] = float4(-min(-Lighting, 0.0f), 0.0f);
+	RWBlackIndirect[uint3(PixelCoord, 0)] = 0.0f;
+}
