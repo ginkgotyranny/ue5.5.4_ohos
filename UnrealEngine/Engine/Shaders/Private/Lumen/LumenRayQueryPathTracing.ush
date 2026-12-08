@@ -1,0 +1,328 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+
+/*=============================================================================
+	LumenRayQueryPathTracing.ush
+
+	[OHOS-RT PORT] Ray query path tracing with hit surfaces rebuilt from mesh data (OHOSRTHitShading.ush), shared by
+	the reference gather (r.Lumen.ReferenceGather 1, LumenReferenceGather.usf) and the NNGI training samples
+	(r.Lumen.NNGI, LumenNNGI.usf). Lambertian surfaces with the base colour as albedo; direct lighting from shadow rays
+	to the lights of the ray tracing light grid; translucent meshes are passed through; alpha tested meshes have holes
+	where the alpha of their albedo texture is below the material's clip value.
+
+	The including shader is an inline ray tracing compute shader (LumenHardwareRayTracingCommon.ush included) and
+	declares:
+		RaytracingAccelerationStructure TLAS;
+		StructuredBuffer<FHitGroupRootConstants> HitGroupData;
+		StructuredBuffer<FRayTracingSceneMetadataRecord> RayTracingSceneMetadata;
+		uint MaxTraversalIterations;
+		float SurfaceBias;          // ray origin offset along the face normal
+		float MaxTraceDistance;
+		uint ReferenceMaxBounces;   // surfaces a path may hit
+		uint ReferenceShadowCulling;
+=============================================================================*/
+
+#pragma once
+
+#include "/Engine/Shared/LightDefinitions.h"
+#include "../PackUnpack.ush"
+#ifndef SUPPORT_CONTACT_SHADOWS
+#define SUPPORT_CONTACT_SHADOWS 0
+#endif
+#include "../DeferredLightingCommon.ush"
+#include "../RayTracing/RayTracingLightCullingCommon.ush"
+#include "../RayTracing/OHOSRTHitShading.ush"
+
+// A ray may pass this many translucent surfaces, holes of alpha tested surfaces or (shadow rays) non shadow casting
+// surfaces; behind them it counts as unoccluded.
+#define REFERENCE_MAX_SKIPPED_SURFACES 12
+// Directional lights taken into account at one hit (they come first in the light list).
+#define REFERENCE_MAX_DIRECTIONAL_LIGHTS 4
+// Local lights one hit chooses from.
+#define REFERENCE_MAX_LOCAL_LIGHTS 48
+
+// Flags of an SBT segment, from the hit group data Lumen builds for its own inline traces (LumenMinimalRayAnyHitShader).
+uint ReferenceGetSegmentFlags(uint SbtOffset, uint GeometryIndex)
+{
+	const uint SegmentIndex = SbtOffset / RAY_TRACING_NUM_SHADER_SLOTS + GeometryIndex;
+	// HitGroupData has one record per SBT segment, like OHOSRTSegments
+	return SegmentIndex < OHOSRTNumSegments ? HitGroupData[SegmentIndex].UserData : 0u;
+}
+
+// Closest surface along the ray that is not translucent. Rays are traced force-opaque, so the ray query presents no
+// candidates; a translucent hit is passed by tracing again from just behind it.
+bool ReferenceTraceSurface(FRayDesc Ray, out FOHOSRTHitSurface Surface)
+{
+	Surface = (FOHOSRTHitSurface)0;
+
+	FTraceRayInlineContext TraceRayInlineContext = CreateTraceRayInlineContext();
+	TraceRayInlineContext.MaxIterations = MaxTraversalIterations;
+
+	FRayDesc StepRay = Ray;
+	for (uint Step = 0; Step <= REFERENCE_MAX_SKIPPED_SURFACES; ++Step)
+	{
+		const FTraceRayInlineResult Result = TraceRayInline(TLAS, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, RAY_TRACING_MASK_OPAQUE, StepRay.GetNativeDesc(), TraceRayInlineContext);
+		if (!Result.IsHit())
+		{
+			return false;
+		}
+
+		const uint SbtOffset = OHOSRTCommittedSbtOffset(Result.InstanceIndex, Result.InstanceContributionToHitGroupIndex);
+		const bool bIsTranslucent = ((ReferenceGetSegmentFlags(SbtOffset, Result.GeometryIndex) >> 31) & 0x1) != 0;
+		if (bIsTranslucent)
+		{
+			StepRay.TMin = Result.HitT + max(Result.HitT * 1.0e-4f, 0.01f);
+			continue;
+		}
+
+		Surface = OHOSRTGetHitSurface(Result.InstanceIndex, SbtOffset, Result.GeometryIndex, Result.PrimitiveIndex, Result.Barycentrics,
+			Ray.Origin, Ray.Direction, Result.HitT);
+		if (OHOSRTIsHole(Surface))
+		{
+			StepRay.TMin = Result.HitT + max(Result.HitT * 1.0e-4f, 0.01f);
+			continue;
+		}
+		return true;
+	}
+	Surface = (FOHOSRTHitSurface)0;
+	return false;
+}
+
+// 1 when nothing that casts a shadow lies between the origin and TMax along the direction, else 0.
+float ReferenceTraceVisibility(float3 Origin, float3 Direction, float TMax)
+{
+	FTraceRayInlineContext TraceRayInlineContext = CreateTraceRayInlineContext();
+	TraceRayInlineContext.MaxIterations = MaxTraversalIterations;
+
+	FRayDesc Ray;
+	Ray.Origin = Origin;
+	Ray.Direction = Direction;
+	Ray.TMin = 0.0f;
+	Ray.TMax = TMax;
+
+	// Closest hit, not "accept first hit": the first hit found may be a surface to skip that lies behind an occluder.
+	for (uint Step = 0; Step <= REFERENCE_MAX_SKIPPED_SURFACES; ++Step)
+	{
+		// ReferenceShadowCulling: like a shadow map, which only draws the faces that look at the light. Seen from a ray
+		// that travels towards the light those are back faces, so the front faces are culled.
+		const uint RayFlags = ReferenceShadowCulling != 0u ? RAY_FLAG_CULL_FRONT_FACING_TRIANGLES : 0u;
+		const FTraceRayInlineResult Result = TraceRayInline(TLAS, RayFlags, RAY_TRACING_MASK_OPAQUE, Ray.GetNativeDesc(), TraceRayInlineContext);
+		if (!Result.IsHit())
+		{
+			return 1.0f;
+		}
+
+		const uint SbtOffset = OHOSRTCommittedSbtOffset(Result.InstanceIndex, Result.InstanceContributionToHitGroupIndex);
+		const uint Flags = ReferenceGetSegmentFlags(SbtOffset, Result.GeometryIndex);
+		const bool bCastRayTracedShadows = ((Flags >> 29) & 0x1) != 0;
+		const bool bIsTranslucent = ((Flags >> 31) & 0x1) != 0;
+		if (bCastRayTracedShadows && !bIsTranslucent)
+		{
+			// the surface of an alpha tested material is only looked up when needed
+			if (!OHOSRTIsSegmentMasked(SbtOffset, Result.GeometryIndex))
+			{
+				return 0.0f;
+			}
+			const FOHOSRTHitSurface Surface = OHOSRTGetHitSurface(Result.InstanceIndex, SbtOffset, Result.GeometryIndex, Result.PrimitiveIndex, Result.Barycentrics,
+				Origin, Direction, Result.HitT);
+			if (!OHOSRTIsHole(Surface))
+			{
+				return 0.0f;
+			}
+		}
+		Ray.TMin = Result.HitT + max(Result.HitT * 1.0e-4f, 0.01f);
+	}
+	return 1.0f;
+}
+
+// One light of the ray tracing light list at a hit, before its shadow is known.
+struct FReferenceLightSample
+{
+	float3 Lighting;        // colour x attenuation x N.L x the light's diffuse and indirect scales; 0 when the light does not reach the hit
+	float3 L;               // direction to the light
+	float  ShadowRayLength;
+};
+
+FReferenceLightSample ReferenceEvaluateLight(FOHOSRTHitSurface Surface, uint LightIndex)
+{
+	FReferenceLightSample Sample;
+	Sample.Lighting = 0.0f;
+
+	const FRTLightingData Light = RaytracingLightGridData.SceneLights[LightIndex];
+	const float3 TranslatedWorldPosition = Surface.TranslatedWorldPosition;
+
+	Sample.L = Light.Direction;
+	Sample.ShadowRayLength = 1.0e7f;
+	float Attenuation = 1.0f;
+
+	if (Light.Type != LIGHT_TYPE_DIRECTIONAL)
+	{
+		FDeferredLightData LightData = (FDeferredLightData)0;
+		LightData.TranslatedWorldPosition = Light.TranslatedLightPosition;
+		LightData.InvRadius = Light.InvRadius;
+		LightData.FalloffExponent = Light.FalloffExponent;
+		LightData.Direction = Light.Direction;
+		LightData.SpotAngles = Light.SpotAngles;
+		LightData.bRadialLight = true;
+		LightData.bSpotLight = Light.Type == LIGHT_TYPE_SPOT;
+		LightData.bRectLight = Light.Type == LIGHT_TYPE_RECT;
+		LightData.bInverseSquared = Light.FalloffExponent == 0;
+
+		float3 ToLight = 0.0f;
+		const float LightMask = GetLocalLightAttenuation(TranslatedWorldPosition, LightData, ToLight, Sample.L);
+		const float Falloff = LightData.bInverseSquared ? rcp(dot(ToLight, ToLight) + 1.0f) : 1.0f;
+		Attenuation = LightMask * Falloff;
+		Sample.ShadowRayLength = max(length(ToLight) - SurfaceBias, 0.0f);
+	}
+
+	const float NoL = saturate(dot(Surface.Normal, Sample.L));
+	// the light must also be on the outer side of the triangle, or the shadow ray starts behind it
+	if (Attenuation > 0.0f && NoL > 0.0f && dot(Surface.GeoNormal, Sample.L) > 0.0f)
+	{
+		const float DiffuseScale = UnpackFloat2FromUInt(Light.DiffuseSpecularScale).x;
+		Sample.Lighting = Light.LightColor * (Attenuation * NoL * DiffuseScale * Light.IndirectLightScale);
+	}
+	return Sample;
+}
+
+float ReferenceLightVisibility(FOHOSRTHitSurface Surface, FReferenceLightSample Sample)
+{
+	return ReferenceTraceVisibility(Surface.TranslatedWorldPosition + Surface.GeoNormal * SurfaceBias, Sample.L, Sample.ShadowRayLength);
+}
+
+// Direct lighting arriving at a hit, as the deferred renderer weighs it for a diffuse surface: the sum over the lights
+// of colour x attenuation x N.L x visibility, divided by PI. Multiply by the albedo to get the radiance leaving the hit.
+// Every directional light gets a shadow ray. Of the local lights that reach the hit one is picked with a probability
+// proportional to what it would contribute unshadowed (Random in [0,1)), gets the shadow ray and is divided by that
+// probability: the same sum on average, with a single shadow ray.
+// LightSet: 0 all lights, 1 the directional lights only, 2 the local lights only.
+float3 ReferenceDirectLighting(FOHOSRTHitSurface Surface, float Random, uint LightSet)
+{
+	float3 Lighting = 0.0f;
+
+	const FCulledLightList CullData = FCulledLightList::Create(Surface.TranslatedWorldPosition);
+	const uint NumLights = CullData.GetNumLights();
+	const uint NumDirectionalLights = min(RaytracingLightGridData.SceneInfiniteLightCount, NumLights);
+
+	if (LightSet != 2)
+	{
+		for (uint Index = 0; Index < min(NumDirectionalLights, (uint)REFERENCE_MAX_DIRECTIONAL_LIGHTS); ++Index)
+		{
+			const FReferenceLightSample Sample = ReferenceEvaluateLight(Surface, Index);
+			if (any(Sample.Lighting > 0.0f))
+			{
+				Lighting += Sample.Lighting * ReferenceLightVisibility(Surface, Sample);
+			}
+		}
+	}
+
+	const uint NumLocalLights = min(NumLights - NumDirectionalLights, (uint)REFERENCE_MAX_LOCAL_LIGHTS);
+	if (LightSet != 1 && NumLocalLights > 0)
+	{
+		// first pass: the total of the unshadowed contributions; second pass: walk to the light the random number falls on
+		float WeightSum = 0.0f;
+		for (uint LocalIndex = 0; LocalIndex < NumLocalLights; ++LocalIndex)
+		{
+			uint bValid = 0;
+			const uint LightIndex = CullData.GetLightIndex(NumDirectionalLights + LocalIndex, bValid);
+			if (bValid)
+			{
+				const FReferenceLightSample Sample = ReferenceEvaluateLight(Surface, LightIndex);
+				WeightSum += max3(Sample.Lighting.x, Sample.Lighting.y, Sample.Lighting.z);
+			}
+		}
+
+		if (WeightSum > 0.0f)
+		{
+			const float Target = Random * WeightSum;
+			float Accumulated = 0.0f;
+			FReferenceLightSample Picked;
+			Picked.Lighting = 0.0f;
+			Picked.L = float3(0.0f, 0.0f, 1.0f);
+			Picked.ShadowRayLength = 0.0f;
+			float PickedWeight = 0.0f;
+
+			for (uint LocalIndex = 0; LocalIndex < NumLocalLights; ++LocalIndex)
+			{
+				uint bValid = 0;
+				const uint LightIndex = CullData.GetLightIndex(NumDirectionalLights + LocalIndex, bValid);
+				if (bValid)
+				{
+					const FReferenceLightSample Sample = ReferenceEvaluateLight(Surface, LightIndex);
+					const float Weight = max3(Sample.Lighting.x, Sample.Lighting.y, Sample.Lighting.z);
+					if (Weight > 0.0f)
+					{
+						// the last light with a weight stays picked when rounding leaves the target unreached
+						Picked = Sample;
+						PickedWeight = Weight;
+						Accumulated += Weight;
+						if (Accumulated > Target)
+						{
+							break;
+						}
+					}
+				}
+			}
+
+			if (PickedWeight > 0.0f)
+			{
+				Lighting += Picked.Lighting * (ReferenceLightVisibility(Surface, Picked) * WeightSum / PickedWeight);
+			}
+		}
+	}
+
+	return Lighting * (1.0f / PI);
+}
+
+// Radiance arriving at the ray origin from the ray direction.
+float3 ReferenceTracePath(FRayDesc Ray, uint2 PixelCoord, uint SampleSeed)
+{
+	float3 Radiance = 0.0f;
+	float3 Throughput = 1.0f;
+
+	for (uint Bounce = 0; Bounce < ReferenceMaxBounces; ++Bounce)
+	{
+		FOHOSRTHitSurface Surface;
+		if (!ReferenceTraceSurface(Ray, Surface))
+		{
+			Radiance += Throughput * EvaluateSkyRadiance(Ray.Direction);
+			break;
+		}
+
+		Radiance += Throughput * Surface.Emissive;
+
+		if ((Surface.MaterialFlags & OHOSRT_MAT_UNLIT) != 0)
+		{
+			// an unlit surface shows its colour whatever the lighting, and reflects nothing
+			Radiance += Throughput * Surface.Albedo;
+			break;
+		}
+
+		// independent random numbers per pixel, sample and bounce
+		const float3 E = (Rand3DPCG16(int3(PixelCoord, SampleSeed * 37u + Bounce + 1u)) + 0.5f) / 65536.0f;
+
+		Radiance += Throughput * Surface.Albedo * ReferenceDirectLighting(Surface, E.z, 0);
+
+		// Lambertian surface, cosine distributed bounce: BRDF x cosine / pdf = albedo
+		Throughput *= Surface.Albedo;
+
+		if (Bounce + 1 >= ReferenceMaxBounces || max3(Throughput.x, Throughput.y, Throughput.z) <= 0.0f)
+		{
+			break;
+		}
+
+		float3 BounceDirection = TangentToWorld(CosineSampleHemisphere(E.xy).xyz, Surface.Normal);
+		// a direction under the triangle (the shading normal leans away from the face normal) is mirrored back above it
+		const float GeoNoD = dot(BounceDirection, Surface.GeoNormal);
+		if (GeoNoD < 0.0f)
+		{
+			BounceDirection -= 2.0f * GeoNoD * Surface.GeoNormal;
+		}
+
+		Ray.Origin = Surface.TranslatedWorldPosition + Surface.GeoNormal * SurfaceBias;
+		Ray.Direction = BounceDirection;
+		Ray.TMin = 0.0f;
+		Ray.TMax = MaxTraceDistance;
+	}
+
+	return Radiance;
+}
