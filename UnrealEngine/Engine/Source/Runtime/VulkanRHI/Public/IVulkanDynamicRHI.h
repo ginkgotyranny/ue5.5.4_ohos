@@ -90,6 +90,31 @@ struct IVulkanDynamicRHI : public FDynamicRHI
 	// Vulkan device address of a buffer (every buffer carries SHADER_DEVICE_ADDRESS usage when ray tracing is enabled); 0 if unknown.
 	virtual uint64 RHIOHOSRTGetBufferDeviceAddress(FRHIBuffer* Buffer) const = 0;
 
+	// [OHOS-RT PORT] Everything an external Vulkan library (Huawei XEngine Kit) needs to use a UE texture inside an RDG pass:
+	// the image, the default view, a depth-aspect-only view (= the default view for colour textures), the full aspect mask
+	// and the image layout this RHI uses for the given access (what RDG left the texture in).
+	struct FOHOSRTImageBridgeInfo
+	{
+		VkImage            Image = VK_NULL_HANDLE;
+		VkImageView        View = VK_NULL_HANDLE;
+		VkImageView        DepthOnlyView = VK_NULL_HANDLE;
+		VkImageAspectFlags AspectMask = 0;
+		VkImageLayout      Layout = VK_IMAGE_LAYOUT_UNDEFINED;
+		VkFormat           ViewFormat = VK_FORMAT_UNDEFINED;
+		uint32             NumMips = 1;
+		uint32             NumLayers = 1;
+	};
+	virtual bool RHIOHOSRTGetImageBridgeInfo(FRHITexture* Texture, ERHIAccess Access, FOHOSRTImageBridgeInfo& OutInfo) const = 0;
+
+	// [OHOS-RT PORT] Like RHIFinishExternalComputeWork, and also forgets the pipeline, viewport, scissor and stencil reference
+	// cached on the command buffer: an external library may have bound pipelines and set dynamic state.
+	virtual void RHIFinishExternalWork(VkCommandBuffer InCommandBuffer) = 0;
+
+	// [OHOS-RT PORT] Records a layout transition of the whole texture into the command buffer, after all earlier commands and
+	// before all later ones (an external library may expect other layouts than the ones RDG left). UE's layout tracking is
+	// not told: the caller must transition back to the layout UE expects before handing the command buffer back.
+	virtual void RHIOHOSRTImageLayoutBarrier(VkCommandBuffer InCommandBuffer, FRHITexture* Texture, VkImageLayout OldLayout, VkImageLayout NewLayout) = 0;
+
 	static VULKANRHI_API void AddEnabledInstanceExtensionsAndLayers(TArrayView<const ANSICHAR* const> InInstanceExtensions, TArrayView<const ANSICHAR* const> InInstanceLayers);
 	static VULKANRHI_API void AddEnabledDeviceExtensionsAndLayers(TArrayView<const ANSICHAR* const> InDeviceExtensions, TArrayView<const ANSICHAR* const> InDeviceLayers);
 };

@@ -95,6 +95,9 @@ public:
 	virtual uint32 RHIOHOSRTBindlessRegisterTexture(FRHITexture* Texture) final override;
 	virtual void   RHIOHOSRTBindlessEndUpdate() final override;
 	virtual uint64 RHIOHOSRTGetBufferDeviceAddress(FRHIBuffer* Buffer) const final override;
+	virtual bool RHIOHOSRTGetImageBridgeInfo(FRHITexture* Texture, ERHIAccess Access, FOHOSRTImageBridgeInfo& OutInfo) const final override;
+	virtual void RHIFinishExternalWork(VkCommandBuffer InCommandBuffer) final override;
+	virtual void RHIOHOSRTImageLayoutBarrier(VkCommandBuffer InCommandBuffer, FRHITexture* Texture, VkImageLayout OldLayout, VkImageLayout NewLayout) final override;
 	virtual void RHIRegisterWork(uint32 NumPrimitives) final override;
 	virtual void RHISubmitUploadCommandBuffer() final override;
 	virtual void RHIVerifyResult(VkResult Result, const ANSICHAR* VkFuntion, const ANSICHAR* Filename, uint32 Line) final override;

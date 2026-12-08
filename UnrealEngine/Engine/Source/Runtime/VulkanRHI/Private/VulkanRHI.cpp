@@ -1664,6 +1664,68 @@ uint64 FVulkanDynamicRHI::RHIOHOSRTGetBufferDeviceAddress(FRHIBuffer* Buffer) co
 	return Buffer ? static_cast<uint64>(ResourceCast(Buffer)->GetDeviceAddress()) : 0;
 }
 
+// [OHOS-RT PORT] See IVulkanDynamicRHI.h.
+bool FVulkanDynamicRHI::RHIOHOSRTGetImageBridgeInfo(FRHITexture* InTexture, ERHIAccess Access, FOHOSRTImageBridgeInfo& OutInfo) const
+{
+	if (!InTexture)
+	{
+		return false;
+	}
+	FVulkanTexture* VulkanTexture = ResourceCast(InTexture);
+	OutInfo.Image = VulkanTexture->Image;
+	OutInfo.View = VulkanTexture->DefaultView ? VulkanTexture->DefaultView->GetTextureView().View : VK_NULL_HANDLE;
+	OutInfo.DepthOnlyView = VulkanTexture->PartialView ? VulkanTexture->PartialView->GetTextureView().View : OutInfo.View;
+	OutInfo.AspectMask = VulkanTexture->GetFullAspectMask();
+	OutInfo.ViewFormat = VulkanTexture->ViewFormat;
+	FVulkanCmdBuffer* CmdBuffer = GetDevice()->GetImmediateContext().GetCommandBufferManager()->GetActiveCmdBuffer();
+	OutInfo.Layout = FVulkanLayoutManager::GetDefaultLayout(CmdBuffer, *VulkanTexture, Access);
+	OutInfo.NumMips = InTexture->GetDesc().NumMips;
+	OutInfo.NumLayers = VulkanTexture->GetNumberOfArrayLevels();
+	return OutInfo.Image != VK_NULL_HANDLE && OutInfo.View != VK_NULL_HANDLE;
+}
+
+void FVulkanDynamicRHI::RHIFinishExternalWork(VkCommandBuffer InCommandBuffer)
+{
+	FVulkanCommandListContextImmediate& ImmediateContext = GetDevice()->GetImmediateContext();
+	FVulkanCmdBuffer* CmdBuffer = ImmediateContext.GetCommandBufferManager()->GetActiveCmdBuffer();
+	check(InCommandBuffer == CmdBuffer->GetHandle());
+
+	ImmediateContext.GetPendingComputeState()->Reset();
+	ImmediateContext.GetPendingGfxState()->Reset();
+
+	// The external library may have bound pipelines and set viewport / scissor / stencil reference: forget what UE cached.
+	CmdBuffer->bNeedsDynamicStateSet = 1;
+	CmdBuffer->bHasPipeline = 0;
+	CmdBuffer->bHasViewport = 0;
+	CmdBuffer->bHasScissor = 0;
+	CmdBuffer->bHasStencilRef = 0;
+}
+
+void FVulkanDynamicRHI::RHIOHOSRTImageLayoutBarrier(VkCommandBuffer InCommandBuffer, FRHITexture* InTexture, VkImageLayout OldLayout, VkImageLayout NewLayout)
+{
+	if (!InTexture || InCommandBuffer == VK_NULL_HANDLE || OldLayout == NewLayout)
+	{
+		return;
+	}
+	FVulkanTexture* Texture = ResourceCast(InTexture);
+
+	VkImageMemoryBarrier Barrier;
+	ZeroVulkanStruct(Barrier, VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER);
+	Barrier.srcAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+	Barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+	Barrier.oldLayout = OldLayout;
+	Barrier.newLayout = NewLayout;
+	Barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	Barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	Barrier.image = Texture->Image;
+	Barrier.subresourceRange.aspectMask = Texture->GetFullAspectMask();
+	Barrier.subresourceRange.baseMipLevel = 0;
+	Barrier.subresourceRange.levelCount = VK_REMAINING_MIP_LEVELS;
+	Barrier.subresourceRange.baseArrayLayer = 0;
+	Barrier.subresourceRange.layerCount = VK_REMAINING_ARRAY_LAYERS;
+	VulkanRHI::vkCmdPipelineBarrier(InCommandBuffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &Barrier);
+}
+
 void FVulkanDynamicRHI::RHIRegisterWork(uint32 NumPrimitives)
 {
 	FVulkanCommandListContextImmediate& ImmediateContext = GetDevice()->GetImmediateContext();
