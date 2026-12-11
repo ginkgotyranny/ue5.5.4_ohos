@@ -1,0 +1,32 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0",
+	"FriendlyName": "OHOSRT",
+	"Description": "[OHOS-RT PORT] Ray tracing features for OpenHarmony that live outside the renderer. Mica GI: screen-space diffuse global illumination with inline ray queries, recorded into the Vulkan RHI's command buffer and composited onto the scene colour (r.MicaGI.*).",
+	"Category": "Rendering",
+	"CreatedBy": "",
+	"CreatedByURL": "",
+	"DocsURL": "",
+	"MarketplaceURL": "",
+	"SupportURL": "",
+	"EnabledByDefault": true,
+	"CanContainContent": false,
+	"IsBetaVersion": false,
+	"Installed": false,
+	"Modules": [
+		{
+			"Name": "MicaGICore",
+			"Type": "Runtime",
+			"LoadingPhase": "PostConfigInit",
+			"PlatformAllowList": [
+				"OpenHarmony"
+			]
+		},
+		{
+			"Name": "MicaGI",
+			"Type": "Runtime",
+			"LoadingPhase": "PostConfigInit"
+		}
+	]
+}

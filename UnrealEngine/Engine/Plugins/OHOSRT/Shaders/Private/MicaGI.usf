@@ -1,0 +1,295 @@
+// Mica GI integration: the two passes around the library's compute work.
+//
+//   MicaGIPreparePS    copies the view rect of the scene textures into images the library can sample directly:
+//                      device depth (reverse-Z, 0 = sky), world normal as n*0.5+0.5, the scene colour without
+//                      pre-exposure, and the diffuse albedo that the composite multiplies the result with.
+//   MicaGICompositePS  adds  GI x albedo  to the scene colour (or shows the GI alone); the GI is first scaled
+//                      (MicaIntensity) and then kept from falling below an ambient level (MicaAmbient).
+
+#include "/Engine/Private/Common.ush"
+#include "/Engine/Private/DeferredShadingCommon.ush"
+
+// offset of the view rect inside the scene textures, in pixels
+int2 ViewRectMin;
+
+void MicaGIPreparePS(
+	float4 SvPosition : SV_POSITION,
+	out float  OutDepth    : SV_Target0,
+	out float4 OutNormal   : SV_Target1,
+	out float4 OutRadiance : SV_Target2,
+	out float4 OutAlbedo   : SV_Target3)
+{
+	// the render targets have exactly the size of the view rect
+	const float2 BufferUV = (floor(SvPosition.xy) + float2(ViewRectMin) + 0.5f) * View.BufferSizeAndInvSize.zw;
+
+	const float DeviceZ = LookupDeviceZ(BufferUV);
+	const FGBufferData GBuffer = GetGBufferData(BufferUV);		// reads the SceneTexturesStruct uniform buffer
+
+	float3 Radiance = CalcSceneColor(BufferUV) * View.OneOverPreExposure;
+	Radiance = -min(-Radiance, 0.0f);		// negative values and NaN become 0
+
+	const bool bLit = GBuffer.ShadingModelID != SHADINGMODELID_UNLIT;
+
+	OutDepth    = DeviceZ;
+	OutNormal   = float4(GBuffer.WorldNormal * 0.5f + 0.5f, 0.0f);
+	OutRadiance = float4(Radiance, 1.0f);
+	OutAlbedo   = float4(bLit ? GBuffer.DiffuseColor * GBuffer.GBufferAO : float3(0.0f, 0.0f, 0.0f), 0.0f);
+}
+
+Texture2D MicaGITexture;
+Texture2D MicaAlbedoTexture;
+float MicaIntensity;
+float MicaAmbient;		// relative to the exposure (pre-exposed scene colour units)
+int   MicaDebugMode;
+Texture2D MicaHeldTexture;		// MicaGIHoldPS: the indirect light kept from when its source was on screen
+int   MicaUseHeld;
+
+void MicaGICompositePS(
+	float4 SvPosition : SV_POSITION,
+	out float4 OutColor : SV_Target0)
+{
+	const int2 Pixel = int2(SvPosition.xy) - ViewRectMin;
+
+	// irradiance / pi, in the scene's own (not pre-exposed) units
+	float3 GI = MicaGITexture.Load(int3(Pixel, 0)).rgb;
+	if (MicaUseHeld != 0)
+	{
+		// the brighter of this frame's GI and the kept one
+		const float3 Held = MicaHeldTexture.Load(int3(Pixel, 0)).rgb;
+		if (dot(Held - GI, float3(0.2126f, 0.7152f, 0.0722f)) > 0.0f)
+		{
+			GI = Held;
+		}
+	}
+	GI *= MicaIntensity;
+
+	// Backstop for what the screen cannot tell (light sources outside the view, further bounces): where the
+	// indirect light is darker than the ambient level it is lifted towards it with a neutral colour (a smooth
+	// maximum of the luminance), where it is brighter next to nothing is added.
+	if (MicaAmbient > 0.0f)
+	{
+		const float Ambient = MicaAmbient * View.OneOverPreExposure;
+		const float Lum = dot(GI, float3(0.2126f, 0.7152f, 0.0722f));
+		GI += sqrt(Lum * Lum + Ambient * Ambient) - Lum;
+	}
+	const float3 Albedo = MicaAlbedoTexture.Load(int3(Pixel, 0)).rgb;
+
+	// MicaDebugMode 1: the pass is drawn without blending and shows the indirect light on a white surface
+	OutColor = float4((MicaDebugMode == 1 ? GI : GI * Albedo) * View.PreExposure, 0.0f);
+}
+
+// The engine's indirect diffuse lighting (Lumen final gather, the reference gather included) on its own.
+// It is already in scene colour (pre-exposed) units and at scene texture resolution; slice 0 = first closure.
+Texture2DArray LumenDiffuseIndirect;
+int bHasLumenDiffuseIndirect;
+
+void GITestShowLumenGIPS(
+	float4 SvPosition : SV_POSITION,
+	out float4 OutColor : SV_Target0)
+{
+	float3 Lighting = 0.0f;
+	if (bHasLumenDiffuseIndirect != 0)
+	{
+		Lighting = LumenDiffuseIndirect.Load(int4(int2(SvPosition.xy), 0, 0)).rgb;
+		Lighting = -min(-Lighting, 0.0f);
+	}
+	OutColor = float4(Lighting, 0.0f);
+}
+
+// =====================================================================================================
+//  History hold: light that the screen can no longer see
+//
+//  Mica GI only gathers light from surfaces that are on screen. When the camera turns and a light source
+//  leaves the view, the indirect light of everything it lit drops although nothing changed in the scene.
+//  MicaGIHoldPS keeps, per surface point, the indirect light it had while the source was still visible:
+//
+//    a pixel whose surface was on screen last frame (reprojection + depth test):
+//        brighter now  -> the kept value follows (smoothed, so that single bright frames are not latched)
+//        darker now    -> the kept value stays; it only fades with the distance the camera travels
+//    a pixel that is new on screen:
+//        this frame's GI + (what the surfaces with history lost on average) x k,
+//        k = this pixel's GI luminance / the mean of the surfaces with history, at most 2:
+//        a pixel that the remaining light reaches badly (a crevice) gets little, an open one gets more
+//
+//  MicaGIHoldStatsPS reduces a frame to a few numbers (1 x 1 targets, read by the next frame): that mean loss,
+//  the reference luminance, and a scale that takes the kept light down when the scene itself got darker
+//  while the camera stood still (a light was switched off).
+// =====================================================================================================
+Texture2D MicaCurrentGI;		// the library's output of this frame
+Texture2D MicaDepthTexture;		// device Z of the view rect (reverse-Z, 0 = sky)
+Texture2D MicaHeldPrev;			// rgb: kept GI, a: view depth of that surface in cm (0 = none)
+Texture2D MicaHoldInfo;			// rgb: kept - current where the kept value is used, a: 1 = had history
+Texture2D MicaStatsPrev0;		// 1x1  rgb: mean loss of the surfaces with history
+Texture2D MicaStatsPrev1;		// 1x1  r: their mean luminance now, g: reference for the scene brightness, b: scale for the kept light
+float2 MicaHoldSize;			// size of the view rect in pixels
+float  MicaHoldDecay;			// 0.5 ^ (distance the camera travelled this frame / half distance)
+float  MicaHoldReset;			// 1: there is no usable history
+float  MicaHoldSettled;			// 1: the camera has been standing still long enough for the GI to have converged
+
+float MicaLuminance(float3 C)
+{
+	return dot(C, float3(0.2126f, 0.7152f, 0.0722f));
+}
+
+void MicaGIHoldPS(
+	float4 SvPosition : SV_POSITION,
+	out float4 OutHeld : SV_Target0,
+	out float4 OutInfo : SV_Target1)
+{
+	const int2 Pixel = int2(SvPosition.xy);
+	const float DeviceZ = MicaDepthTexture.Load(int3(Pixel, 0)).r;
+	if (DeviceZ <= 0.0f)
+	{
+		OutHeld = 0.0f;		// sky
+		OutInfo = 0.0f;
+		return;
+	}
+
+	const float MaxDepth = 60000.0f;		// 16 bit float
+	const float3 Current = MicaCurrentGI.Load(int3(Pixel, 0)).rgb;
+	const float CurrentLum = MicaLuminance(Current);
+	const float SceneDepth = ConvertFromDeviceZ(DeviceZ);
+
+	const float3 MeanLoss = MicaStatsPrev0.Load(int3(0, 0, 0)).rgb;
+	const float4 Stats = MicaStatsPrev1.Load(int3(0, 0, 0));
+	// fading with the camera's travel, and the scene itself getting darker
+	const float KeepScale = MicaHoldReset > 0.5f ? 0.0f : MicaHoldDecay * Stats.b;
+
+	// ---- the same surface point in last frame's image ----
+	float3 History = 0.0f;
+	float HistoryWeight = 0.0f;
+	if (MicaHoldReset < 0.5f)
+	{
+		const float2 UV = (float2(Pixel) + 0.5f) / MicaHoldSize;
+		// ThisClip is the clip position divided by its w, so PrevClip.w is (previous view depth / this view depth)
+		const float4 ThisClip = float4(UV.x * 2.0f - 1.0f, 1.0f - UV.y * 2.0f, DeviceZ, 1.0f);
+		const float4 PrevClip = mul(ThisClip, View.ClipToPrevClip);
+		if (PrevClip.w > 0.0f)
+		{
+			const float2 PrevUV = (PrevClip.xy / PrevClip.w) * float2(0.5f, -0.5f) + 0.5f;
+			if (all(PrevUV > 0.0f) && all(PrevUV < 1.0f))
+			{
+				const float PrevDepth = min(PrevClip.w * SceneDepth, MaxDepth);
+				const float Tolerance = 0.03f * PrevDepth + 2.0f;
+				const float2 Texel = PrevUV * MicaHoldSize - 0.5f;
+				const float2 Base = floor(Texel);
+				const float2 Frac = Texel - Base;
+				const int2 MaxTexel = int2(MicaHoldSize) - 1;
+				for (int J = 0; J < 2; ++J)
+				{
+					for (int I = 0; I < 2; ++I)
+					{
+						const int2 Tap = clamp(int2(Base) + int2(I, J), int2(0, 0), MaxTexel);
+						const float4 Kept = MicaHeldPrev.Load(int3(Tap, 0));
+						// a tap counts only where last frame showed the same surface
+						const float bSame = (Kept.a > 0.0f && abs(Kept.a - PrevDepth) < Tolerance) ? 1.0f : 0.0f;
+						const float Weight = ((I == 0 ? 1.0f - Frac.x : Frac.x) * (J == 0 ? 1.0f - Frac.y : Frac.y) + 1.0e-3f) * bSame;
+						History += Kept.rgb * Weight;
+						HistoryWeight += Weight;
+					}
+				}
+			}
+		}
+	}
+
+	float3 Held;
+	float3 Loss = 0.0f;
+	float bHadHistory = 0.0f;
+	if (HistoryWeight > 0.01f)
+	{
+		History = History / HistoryWeight * KeepScale;
+		if (CurrentLum >= MicaLuminance(History))
+		{
+			Held = lerp(History, Current, 0.25f);
+		}
+		else
+		{
+			Held = History;
+			Loss = max(History - Current, 0.0f);
+		}
+		bHadHistory = 1.0f;
+	}
+	else
+	{
+		const float K = min(CurrentLum / max(Stats.r, 1.0e-8f), 2.0f);
+		Held = Current + MeanLoss * (KeepScale * K);
+	}
+
+	OutHeld = float4(Held, min(SceneDepth, MaxDepth));
+	OutInfo = float4(Loss, bHadHistory);
+}
+
+void MicaGIHoldStatsPS(
+	float4 SvPosition : SV_POSITION,
+	out float4 OutStats0 : SV_Target0,
+	out float4 OutStats1 : SV_Target1)
+{
+	// a regular grid of samples is enough: all of these quantities vary slowly over the image
+	const int CountX = 32;
+	const int CountY = 16;
+	float3 LossSum = 0.0f;
+	float HistoryCount = 0.0f;
+	float HistoryLumSum = 0.0f;
+	float LumSum = 0.0f;
+	for (int Y = 0; Y < CountY; ++Y)
+	{
+		for (int X = 0; X < CountX; ++X)
+		{
+			const int2 Pixel = int2((float2(X, Y) + 0.5f) / float2(CountX, CountY) * MicaHoldSize);
+			const float4 Info = MicaHoldInfo.Load(int3(Pixel, 0));
+			const float Lum = MicaLuminance(MicaCurrentGI.Load(int3(Pixel, 0)).rgb);
+			LumSum += Lum;
+			if (Info.a > 0.5f)
+			{
+				LossSum += Info.rgb;
+				HistoryLumSum += Lum;
+				HistoryCount += 1.0f;
+			}
+		}
+	}
+	const float Count = float(CountX * CountY);
+	const float SceneLum = LumSum / Count;
+
+	float3 PrevLoss = MicaStatsPrev0.Load(int3(0, 0, 0)).rgb;
+	float4 Prev = MicaStatsPrev1.Load(int3(0, 0, 0));
+	if (MicaHoldReset > 0.5f)
+	{
+		PrevLoss = 0.0f;
+		Prev = float4(0.0f, SceneLum, 1.0f, 0.0f);
+	}
+
+	// what the surfaces with history lost, and how bright they are now. With few such surfaces (a fast turn)
+	// the earlier numbers stay: that is how the loss is handed on across the screen.
+	float3 MeanLoss = PrevLoss * (MicaHoldDecay * Prev.b);
+	float ReferenceLum = Prev.r;
+	if (HistoryCount > 0.0f)
+	{
+		const float Rate = 0.25f * saturate(HistoryCount / Count * 4.0f);
+		MeanLoss = lerp(MeanLoss, LossSum / HistoryCount, Rate);
+		ReferenceLum = Prev.r > 0.0f ? lerp(Prev.r, HistoryLumSum / HistoryCount, Rate) : HistoryLumSum / HistoryCount;
+	}
+
+	// The camera stands still and the GI has converged: if the image gets darker now, the scene changed
+	// (a light went out), and the kept light goes down by the same factor in the next frame.
+	float SceneReference = Prev.g;
+	float Scale = 1.0f;
+	if (MicaHoldSettled > 0.5f)
+	{
+		if (SceneLum < 0.95f * SceneReference)
+		{
+			Scale = SceneLum / max(SceneReference, 1.0e-8f);
+			SceneReference = SceneLum;
+		}
+		else
+		{
+			SceneReference = lerp(SceneReference, SceneLum, 0.1f);
+		}
+	}
+	else
+	{
+		SceneReference = SceneLum;
+	}
+
+	OutStats0 = float4(MeanLoss, HistoryCount / Count);
+	OutStats1 = float4(ReferenceLum, SceneReference, Scale, 0.0f);
+}

@@ -1,0 +1,31 @@
+# The SPIR-V modules of the Mica GI library. One line per module:
+#
+#     name | source file | extra glslangValidator arguments (space separated)
+#
+# MicaGICore.Build.cs compiles each line with
+#     glslangValidator --target-env vulkan1.2 -V <extra> -I<this directory> --vn <name> -o <name>.h <source>
+# into ../Private/Generated/<name>.h (a C array called <name>) and lists them in mica_gi_spv.h.
+# The generated files are checked in. They are rebuilt by the next engine build after this file or any
+# .comp / .glsl file here changes; that needs a glslangValidator that knows Vulkan 1.2 and GL_EXT_ray_query
+# (the one in Engine/Binaries/ThirdParty/glslang is too old). Point MICA_GI_GLSLANG at the executable, or set
+# VULKAN_SDK, or have it on PATH.
+
+g_ingest_ext            | g_ingest.comp               | -DFMT_NORMAL=rgb10_a2 -DFMT_COLOR=r11f_g11f_b10f
+g_ingest_base           | g_ingest.comp               | -DFMT_NORMAL=rgba8 -DFMT_COLOR=rgba16f
+g_sheet_grid4           | g_sheet_grid4.comp          |
+g_sheet_grid8           | g_sheet_grid8.comp          |
+g_probe_place_uniform   | g_probe_place_uniform.comp  |
+g_probe_place_adaptive  | g_probe_place_adaptive.comp |
+g_wc_schedule           | g_wc_schedule.comp          |
+g_wc_trace_rq_ext       | g_wc_trace_rq.comp          | -DFMT_COV=r8
+g_wc_trace_rq_base      | g_wc_trace_rq.comp          | -DFMT_COV=r32f
+g_wc_trace_march_ext    | g_wc_trace_march.comp       | -DFMT_COV=r8
+g_wc_trace_march_base   | g_wc_trace_march.comp       | -DFMT_COV=r32f
+g_probe_trace_rq        | g_probe_trace_rq.comp       |
+g_probe_trace_march     | g_probe_trace_march.comp    |
+g_probe_filter_a        | g_probe_filter_a.comp       |
+g_probe_filter_b        | g_probe_filter_b.comp       |
+g_probe_sh              | g_probe_sh.comp             |
+g_apply_ext_r11         | g_apply.comp                | -DFMT_COUNT=r16f -DFMT_OUT=r11f_g11f_b10f
+g_apply_ext_f16         | g_apply.comp                | -DFMT_COUNT=r16f -DFMT_OUT=rgba16f
+g_apply_base            | g_apply.comp                | -DFMT_COUNT=r32f -DFMT_OUT=rgba16f
